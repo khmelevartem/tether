@@ -10,6 +10,7 @@ fun fakePeerTransferEngineRegistry(
     engineFactory = { id, _ ->
         PeerTransferEngine(
             peer = id,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = fakeBatchSender(),
             scope = appScope,
             peerPreferencesStore = FakePeerPreferencesStore(),

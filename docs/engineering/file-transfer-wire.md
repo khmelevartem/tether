@@ -10,13 +10,15 @@ A receiver, given a sequence of files belonging to one folder send, lands them o
 
 Each Tether request in a transfer carries the sender’s `X-Tether-Fingerprint` header (64 lowercase hexadecimal digits). This is an identity claim for attribution on the LAN. Authentication is a separate concern. Each sender has at most one transfer in flight per receiver, so different senders can transfer concurrently using only their fingerprints as keys.
 
-1. `POST /transfer-begin?totalFiles=N&totalBytes=B` declares a positive file count and a nonnegative byte total before the first upload. Omit `totalBytes` if any file size is unknown. Uploads start only after the receiver acknowledges the begin.
+1. `POST /transfer-begin?totalFiles=N&totalBytes=B` declares a positive file count and a nonnegative byte total before the first upload. Omit `totalBytes` if any file size is unknown. Uploads start only after the receiver acknowledges the begin. If the receiver is already sending to that peer, it rejects the begin with `409 Conflict` and `{"error":"peer_busy"}`.
 2. `POST /upload?name=…` streams one file per request. A standalone upload without the header saves a file without attributing it to a transfer.
-3. `POST /transfer-end?sentFiles=N&cancelled=false` closes the transfer with the number of acknowledged uploads, including zero. A skipped file reduces this count. Cancelling the whole transfer sends `cancelled=true`. A lost connection can leave the transfer without an end.
+3. `POST /transfer-end?sentFiles=N&cancelled=false` closes the transfer with the number of acknowledged uploads, including zero. A skipped file reduces this count. Cancelling the whole transfer sends `cancelled=true`. The receiver counts every committed file and flags a discrepancy with the acknowledged count as a connection loss.
 
 Both control requests have empty bodies and return `200 OK` on success. Missing or invalid control fields and malformed fingerprints return `400 Bad Request`.
 
-Cancelling at the receiver aborts the current write and keeps all committed files. The receiver returns `409 Conflict` with `{"error":"receiver_cancelled"}` on the interrupted upload and any further uploads for that transfer. The sender stops the queue on this status or a broken request pipe. The end response repeats the cancellation status in case the pipe closed before the upload response arrived. A new begin resets cancellation for that sender.
+End is idempotent. If the sender cannot confirm it, the sender retries the identical end once before starting another transfer to that peer. Each attempt has a two-second timeout. If both attempts fail, the sender reports a connection error and keeps acknowledged files marked as delivered. A lost connection can leave the receiver without an end.
+
+Cancelling at the receiver aborts the current write and keeps all committed files. The receiver returns `409 Conflict` with `{"error":"receiver_cancelled"}` on the interrupted upload and any further uploads for that transfer. The sender stops the queue on this status or a broken request pipe. After a broken pipe, the sender uses the end response to check for receiver cancellation. If a file is still in progress and the acknowledged count is short, an end with `cancelled=false` preserves the receiver’s reconnect window for that file. A new begin resets cancellation for that sender.
 
 ### Upload
 
@@ -28,8 +30,9 @@ The sender supplies, per request:
 
 The receiver responds:
 
-- `200 OK` with `{"savedPath": "<absolute-path-on-receiver>"}` on success.
+- `200 OK` with `{"savedPath": "<receiver path or content URI>"}` on success.
 - `400 Bad Request` with `{"error":"invalid_relative_path"}` when the `name` parameter is missing, empty, or rejected by [path sanitization](#path-sanitization).
+- `408 Request Timeout` with `{"error":"transfer_expired"}` when a tracked upload loses its transfer, including after a reconnect deadline. The sender stops the queue and reports a connection failure.
 - `500 Internal Server Error` with `{"error":"<message>"}` on storage failure (disk full, canonical-realisation rejection, short write).
 
 The receiver does **not** accept a request without a usable `name`. Tether is pre-MVP, no compat surface — silent fallbacks here would only hide bugs.
@@ -67,11 +70,13 @@ A failure here surfaces as an I/O error from the storage seam, mapped to `500` b
 
 ## Storage seam
 
-The route handler delegates file operations to a storage seam. The seam holds the shared algorithm for atomic reservation, directory-creation tracking, and rollback on abort. Platform syscall details live behind a sub-seam that the shared algorithm delegates to per platform — POSIX path operations on JVM and Apple. Android does not fit this sub-seam: its MediaStore backend substitutes the whole storage seam instead.
+The receiver records the current save location when a known peer begins a transfer. Changing the setting affects subsequent transfers. An upload outside a tracked transfer uses the current location. Each upload keeps the same storage through commit or abort.
+
+Desktop and Apple share the file reservation and cleanup algorithm. Android uses MediaStore by default and a persisted document tree grant for a user-selected folder.
 
 Responsibilities owned by the seam:
 
-- **Resolve** a sanitised relative path to a handle carrying the reserved absolute destination path and the list of parent directories created during the call. Resolution atomically creates an empty placeholder file at the destination before returning, so two concurrent uploads for the same leaf name are guaranteed distinct paths. The handle scopes all subsequent operations; callers hold it until commit or abort.
+- **Resolve** a sanitised relative path to a handle carrying the reserved path or content URI and the list of parent directories created during the call. Resolution atomically creates an empty placeholder file at the destination before returning, so two concurrent uploads for the same leaf name are guaranteed distinct paths. The handle scopes all subsequent operations; callers hold it until commit or abort.
 - **Enforce** the canonical-realisation rule before creating the placeholder — the resolved path must stay inside the downloads root.
 - **Stream** the request body into the destination — no full buffering. Detect and surface short writes.
 - **Commit** the file as visible to the user on success, **abort** on failure: delete the partial destination file and remove only the empty parent directories the handle owns.

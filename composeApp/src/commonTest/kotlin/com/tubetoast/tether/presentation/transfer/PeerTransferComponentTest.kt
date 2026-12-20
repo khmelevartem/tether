@@ -12,6 +12,7 @@ import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.transfer.FakeFilePicker
 import com.tubetoast.tether.transfer.FakeFileSource
+import com.tubetoast.tether.transfer.InboundUpdates
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PeerTransferState
@@ -70,6 +71,7 @@ class PeerTransferComponentTest {
         val context = DefaultComponentContext(lifecycle)
         val engine = PeerTransferEngine(
             peer = peer.id,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannel),
             scope = scope,
             peerPreferencesStore = FakePeerPreferencesStore(),
@@ -260,6 +262,7 @@ class PeerTransferComponentTest {
         lifecycle.resume()
         val engine = PeerTransferEngine(
             peer = peer.id,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannel),
             scope = backgroundScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
@@ -335,6 +338,7 @@ class PeerTransferComponentTest {
         lifecycle.resume()
         val engine = PeerTransferEngine(
             peer = peer.id,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = fakeBatchSender(),
             scope = backgroundScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
@@ -488,6 +492,7 @@ class PeerTransferComponentTest {
             engineFactory = { id, engineScope ->
                 PeerTransferEngine(
                     peer = id,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannel),
                     scope = engineScope,
                     peerPreferencesStore = FakePeerPreferencesStore(),

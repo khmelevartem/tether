@@ -108,6 +108,7 @@ private fun SettingsScreenContentPreview(state: FileTransferSettingsState) {
         ) {
             FileTransferSettingsSectionContent(
                 state = state,
+                onChangeSaveLocation = {},
                 onSetLargeSelectionWarning = {},
                 onSetSaveToGallery = {},
                 modifier = Modifier.fillMaxWidth(),

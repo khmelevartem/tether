@@ -45,6 +45,7 @@ internal fun fakePeerTransferComponentFactory(
         }
         val engine = PeerTransferEngine(
             peer = peer.id,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = fakeBatchSender(),
             scope = coroutineScope,
             peerPreferencesStore = FakePeerPreferencesStore(),

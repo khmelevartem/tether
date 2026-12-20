@@ -71,6 +71,7 @@ class FileServerTest {
         val temp = TempDataStore().also { cleanupTempStores += it }
         return FileServer(
             configuredPort = 0,
+            registry = null,
             uploadStorage = FileUploadStorage(
                 root = downloadsDir,
                 backend = AppleUploadStorageBackend(downloadsDir),

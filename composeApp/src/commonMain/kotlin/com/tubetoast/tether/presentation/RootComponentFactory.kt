@@ -17,6 +17,7 @@ import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PendingFilesRepository
 import com.tubetoast.tether.transfer.ReceiptNotifications
 import com.tubetoast.tether.transfer.ReceivedFiles
+import com.tubetoast.tether.transfer.SaveLocationPicker
 import com.tubetoast.tether.transfer.TransferActivityTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,7 @@ class RootComponentFactory(
     private val pendingFilesRepository: PendingFilesRepository,
     private val peerConflictRelay: PeerConflictRelay,
     private val filePicker: FilePicker,
+    private val saveLocationPicker: SaveLocationPicker?,
     private val receivedFiles: ReceivedFiles,
     private val receiptNotifications: ReceiptNotifications,
     private val fileTransferPreferences: FileTransferPreferences,
@@ -88,6 +90,7 @@ class RootComponentFactory(
                         FileTransferSettingsComponent(
                             componentContext = ftCtx,
                             preferences = fileTransferPreferences,
+                            saveLocationPicker = saveLocationPicker,
                         )
                     },
                     onBack = onBack,

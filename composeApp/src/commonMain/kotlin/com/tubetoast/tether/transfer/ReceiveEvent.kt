@@ -8,6 +8,7 @@ sealed interface ReceiveEvent {
     data class Started(
         val totalFiles: Int,
         val totalBytes: Long? = null,
+        val saveLocation: String? = null,
     ) : ReceiveEvent
 
     data class Progress(

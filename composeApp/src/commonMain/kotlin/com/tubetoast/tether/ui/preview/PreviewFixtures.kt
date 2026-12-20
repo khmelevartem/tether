@@ -24,30 +24,19 @@ object PreviewFixtures {
     )
 
     object FileTransferSettings {
-        val iosDefault = FileTransferSettingsState(
-            saveLocation = "On My iPhone → Tether/",
-            largeSelectionWarning = true,
-            saveToGallery = true,
-            showGalleryToggle = true,
-        )
-        val iosGalleryOff = FileTransferSettingsState(
-            saveLocation = "On My iPhone → Tether/",
-            largeSelectionWarning = true,
-            saveToGallery = false,
-            showGalleryToggle = true,
-        )
-        val iosWarningOff = FileTransferSettingsState(
-            saveLocation = "On My iPhone → Tether/",
-            largeSelectionWarning = false,
-            saveToGallery = true,
-            showGalleryToggle = true,
-        )
+        val iosDefault = FileTransferSettingsState
+            .initial(canChangeSaveLocation = false, showGalleryToggle = true)
+            .copy(saveLocation = "On My iPhone → Tether/")
+        val iosGalleryOff = iosDefault.copy(saveToGallery = false)
+        val iosWarningOff = iosDefault.copy(largeSelectionWarning = false)
         val nonIosDefault = FileTransferSettingsState(
             saveLocation = "~/Downloads/Tether/",
+            canChangeSaveLocation = true,
             largeSelectionWarning = true,
             saveToGallery = false,
             showGalleryToggle = false,
         )
+        val locationError = nonIosDefault.copy(saveLocationChangeFailed = true)
     }
 
     object DeviceName {

@@ -215,7 +215,10 @@ open class FileClient(
             SendResult.ReceiverCancelled
         } else {
             val body = response.body<Map<String, String>>()
-            SendResult.Failure(body["error"] ?: response.status.description)
+            SendResult.Failure(
+                body["error"] ?: response.status.description,
+                interrupted = response.status == HttpStatusCode.RequestTimeout,
+            )
         }
     } catch (e: CancellationException) {
         throw e

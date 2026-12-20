@@ -1,5 +1,7 @@
 package com.tubetoast.tether.network
 
+import com.tubetoast.tether.di.DefaultDesktopAppConfig
+import com.tubetoast.tether.di.DesktopAppContainer
 import com.tubetoast.tether.discovery.DiscoveredDevicesStore
 import com.tubetoast.tether.preferences.TempDataStore
 import com.tubetoast.tether.protocol.Device
@@ -17,7 +19,9 @@ import com.tubetoast.tether.transfer.PartialOutcome
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PerFileStatus
+import com.tubetoast.tether.transfer.ReceiveEvent
 import com.tubetoast.tether.transfer.TransferActivityTracker
+import com.tubetoast.tether.transfer.TransferErrorReason
 import com.tubetoast.tether.transfer.fakePeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.toPeerIdentity
 import io.ktor.client.HttpClient
@@ -39,6 +43,7 @@ import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.jvm.javaio.toInputStream
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -48,9 +53,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -84,6 +92,7 @@ class FileServerTest {
         tracker: TransferActivityTracker = NoOpTransferActivityTracker,
         registry: PeerTransferEngineRegistry? = null,
         discovered: DiscoveredDevicesStore? = null,
+        storage: UploadStorage? = null,
     ): FileServer {
         val configDir = Files.createTempDirectory("tether-fs-test-keys").toFile().also(cleanupPaths::add)
         val temp = TempDataStore().also { cleanupTempStores += it }
@@ -93,7 +102,8 @@ class FileServerTest {
             .also(cleanupPaths::add)
         val server = FileServer(
             configuredPort = 0,
-            uploadStorage = FileUploadStorage(
+            destinations = null,
+            uploadStorage = storage ?: FileUploadStorage(
                 root = resolvedDownloads.absolutePath,
                 backend = JvmUploadStorageBackend(resolvedDownloads.absolutePath),
             ),
@@ -105,6 +115,51 @@ class FileServerTest {
         )
         startedServer = server
         return server
+    }
+
+    @Test
+    fun `changing the save folder affects new transfers and keeps concurrent transfers together`() {
+        val dir = Files
+            .createTempDirectory("tether-folder")
+            .toFile()
+            .canonicalFile
+            .also(cleanupPaths::add)
+        val original = dir.resolve("Downloads")
+        val selected = dir.resolve("Selected").apply { mkdir() }
+        val app = DesktopAppContainer(DefaultDesktopAppConfig(port = 0, downloadsDir = original, configDir = dir))
+        val first = "ab".repeat(32)
+        val second = "cd".repeat(32)
+        for (fingerprint in listOf(first, second)) {
+            app.discoveredDevicesStore.upsert(Device(fingerprint.take(2), "127.0.0.1", 9100, fingerprint))
+        }
+        val port = app.fileServer.also { startedServer = it }.start()
+        try {
+            HttpClient(CIO).use { client ->
+                runBlocking {
+                    suspend fun post(sender: String, path: String, content: String = "") {
+                        val response = client.post("http://localhost:$port/$path") {
+                            header(FINGERPRINT_HEADER, sender)
+                            setBody(content.toByteArray())
+                        }
+                        assertEquals(HttpStatusCode.OK, response.status)
+                    }
+                    assertEquals(original.path, app.fileTransferPreferences.observeSaveLocation().first())
+                    post(first, "transfer-begin?totalFiles=2")
+                    post(first, "upload?name=a.txt", "a")
+                    app.fileTransferPreferences.setSaveLocation(selected.path)
+                    post(second, "transfer-begin?totalFiles=1")
+                    post(second, "upload?name=album/b.txt", "second")
+                    post(first, "upload?name=album/b.txt", "first")
+                    post(first, "transfer-end?sentFiles=2&cancelled=false")
+                    post(second, "transfer-end?sentFiles=1&cancelled=false")
+                    assertEquals("a", original.resolve("a.txt").readText())
+                    assertEquals("first", original.resolve("album/b.txt").readText())
+                    assertEquals("second", selected.resolve("album/b.txt").readText())
+                }
+            }
+        } finally {
+            app.appScope.cancel()
+        }
     }
 
     @Test
@@ -154,6 +209,117 @@ class FileServerTest {
                 }
             }
         } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a simultaneous outbound claim rejects inbound framing before any file is created`() {
+        val scope = CoroutineScope(StandardTestDispatcher())
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val fingerprint = "ab".repeat(32)
+        val engine = registry.engineFor(PeerIdentity(fingerprint))
+        val root = Files.createTempDirectory("busy-upload").toFile().also(cleanupPaths::add)
+        val url = "http://localhost:${newServer(downloadsDir = root, registry = registry).start()}"
+        try {
+            assertTrue(engine.startOutbound(listOf(FakeFileSource("out", 1))))
+            HttpClient(CIO).use { client ->
+                runBlocking {
+                    suspend fun post(path: String) = client
+                        .post("$url/$path") { header(FINGERPRINT_HEADER, fingerprint) }
+                        .status
+                    assertEquals(HttpStatusCode.Conflict, post("transfer-begin?totalFiles=1"))
+                    assertEquals(HttpStatusCode.RequestTimeout, post("upload?name=in"))
+                }
+            }
+            assertIs<PeerTransferState.ActiveOutbound.Claimed>(engine.state.value)
+            assertTrue(root.listFiles().orEmpty().isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `cancel during storage reservation prevents a late write from reaching the next transfer`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val sender = "ab".repeat(32)
+        val engine = registry.engineFor(PeerIdentity(sender))
+        val root = Files.createTempDirectory("delayed-upload").toFile().also(cleanupPaths::add)
+        val files = FileUploadStorage(root.absolutePath, JvmUploadStorageBackend(root.absolutePath))
+        val reserved = CompletableDeferred<Unit>()
+        val resume = CountDownLatch(1)
+        val storage = object : UploadStorage by files {
+            override fun resolveDestination(relativePath: String): UploadHandle {
+                val handle = files.resolveDestination(relativePath)
+                reserved.complete(Unit)
+                check(resume.await(10, TimeUnit.SECONDS))
+                return handle
+            }
+        }
+        val url = "http://localhost:${newServer(root, registry = registry, storage = storage).start()}"
+        try {
+            HttpClient(CIO).use { client ->
+                runBlocking {
+                    withTimeout(12.seconds) {
+                        engine.handleInbound(ReceiveEvent.Started(1))
+                        val response = async {
+                            client.post("$url/upload?name=stale") {
+                                header(FINGERPRINT_HEADER, sender)
+                                setBody(byteArrayOf(1))
+                            }
+                        }
+                        reserved.await()
+                        engine.onCancel()
+                        engine.handleInbound(ReceiveEvent.Started(2))
+                        resume.countDown()
+                        assertEquals(HttpStatusCode.Conflict, response.await().status)
+                        val replacement = assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
+                        assertTrue(replacement.perFile.isEmpty())
+                        assertTrue(root.listFiles().orEmpty().isEmpty())
+                    }
+                }
+            }
+        } finally {
+            resume.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `expired uploads stop the queue with a transport error and only receiver cancellation returns conflict`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val fingerprint = "ab".repeat(32)
+        val receiver = registry.engineFor(PeerIdentity(fingerprint))
+        val port = newServer(registry = registry).start()
+        val remote = Device("receiver", "127.0.0.1", port, "cd".repeat(32))
+        val client = FileClient.default(fingerprint)
+        try {
+            val sender = PeerFileSender(client, DiscoveredDevicesStore().also { it.upsert(remote) })
+            val batch = BatchSender(
+                sendOne = { source, progress -> sender.send(remote.toPeerIdentity(), source, progress) },
+                connectionMonitor = NoOpConnectionMonitor,
+            )
+            HttpClient(CIO).use { http ->
+                runBlocking {
+                    suspend fun upload() = http.post("http://localhost:$port/upload?name=late") {
+                        header(FINGERPRINT_HEADER, fingerprint)
+                    }
+                    receiver.handleInbound(ReceiveEvent.Started(2))
+                    receiver.handleInbound(ReceiveEvent.TimedOut)
+                    assertEquals(HttpStatusCode.RequestTimeout, upload().status)
+                    val queued = FakeFileSource("queued", 1)
+                    val outcome = batch.run(listOf(FakeFileSource("late", 1), queued)) {}
+                    assertEquals(BatchOutcome.Failed(TransferErrorReason.PeerUnreachable, 0), outcome)
+                    assertFalse(queued.closeCalled)
+                    receiver.handleInbound(ReceiveEvent.Started(2))
+                    receiver.onCancel()
+                    assertEquals(HttpStatusCode.Conflict, upload().status)
+                }
+            }
+        } finally {
+            client.close()
             scope.cancel()
         }
     }
@@ -487,6 +653,8 @@ class FileServerTest {
         }
         val server = FileServer(
             configuredPort = 0,
+            registry = null,
+            destinations = null,
             uploadStorage = throwingStorage,
             trustedDeviceStore = DefaultTrustedDeviceStore(temp.dataStore),
             deviceKeyPair = DeviceKeyPair(configDir),

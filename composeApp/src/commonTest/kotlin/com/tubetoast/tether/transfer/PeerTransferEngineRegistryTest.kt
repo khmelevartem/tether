@@ -30,6 +30,7 @@ class PeerTransferEngineRegistryTest {
             engineFactory = { peer, engineScope ->
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = fakeBatchSender(),
                     scope = engineScope,
                     peerPreferencesStore = FakePeerPreferencesStore(),
@@ -77,6 +78,7 @@ class PeerTransferEngineRegistryTest {
                 capturedEngineScope = engineScope
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = fakeBatchSender(),
                     scope = engineScope,
                     peerPreferencesStore = FakePeerPreferencesStore(),

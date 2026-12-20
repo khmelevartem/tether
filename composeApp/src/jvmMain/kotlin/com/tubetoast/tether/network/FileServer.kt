@@ -28,7 +28,8 @@ actual class FileServer internal constructor(
     private val tracker: TransferActivityTracker = NoOpTransferActivityTracker,
     private val deviceIdentityStore: DeviceIdentityStore? = null,
     private val discoveredDevicesStore: DiscoveredDevicesStore? = null,
-    private val registry: PeerTransferEngineRegistry? = null,
+    private val registry: PeerTransferEngineRegistry?,
+    private val destinations: UploadDestinations?,
 ) {
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
 
@@ -48,6 +49,7 @@ actual class FileServer internal constructor(
                     deviceIdentityStore,
                     discoveredDevicesStore,
                     registry,
+                    destinations,
                 )
             }.start(wait = false)
         } catch (e: Exception) {

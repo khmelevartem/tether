@@ -42,6 +42,7 @@ import com.tubetoast.tether.transfer.ReceiptNotifications
 import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.ReconnectionTimeout
 import com.tubetoast.tether.transfer.RegistryActiveTransfers
+import com.tubetoast.tether.transfer.SaveLocationPicker
 import com.tubetoast.tether.transfer.TransferActivityTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +78,7 @@ abstract class AppContainer {
 
     abstract val receivedFiles: ReceivedFiles
     abstract val filePicker: FilePicker
+    abstract val saveLocationPicker: SaveLocationPicker?
 
     open val connectionMonitor: ConnectionMonitor = NoOpConnectionMonitor
 
@@ -166,6 +168,7 @@ abstract class AppContainer {
             pendingFilesRepository = pendingFilesRepository,
             peerConflictRelay = peerConflictRelay,
             filePicker = filePicker,
+            saveLocationPicker = saveLocationPicker,
             receivedFiles = receivedFiles,
             receiptNotifications = receiptNotifications,
             fileTransferPreferences = fileTransferPreferences,

@@ -39,6 +39,7 @@ class AutoSendDispatcherTest {
             engineFactory = { peer, engineScope ->
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = fakeBatchSender(),
                     scope = engineScope,
                     peerPreferencesStore = store,
@@ -123,6 +124,7 @@ class AutoSendDispatcherTest {
                 factoryCallCount++
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = fakeBatchSender(),
                     scope = scope,
                     peerPreferencesStore = store,
