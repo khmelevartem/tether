@@ -25,6 +25,7 @@ import com.tubetoast.tether.presentation.transfer.PerFileRow
 import com.tubetoast.tether.presentation.transfer.TransferDetailsComponent
 import com.tubetoast.tether.presentation.transfer.aggregateStripCopy
 import com.tubetoast.tether.presentation.transfer.detailsSubtitleCopy
+import com.tubetoast.tether.transfer.Direction
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.ui.designsystem.BackChevronButton
@@ -70,7 +71,7 @@ private fun TransferDetailsContent(
     val isSenderSide = state is PeerTransferState.ActiveOutbound ||
         state is PeerTransferState.Sent ||
         state is PeerTransferState.Cancelled ||
-        (state is PeerTransferState.Error)
+        (state is PeerTransferState.Error && state.direction == Direction.Outbound)
     val isActive = state is PeerTransferState.ActiveOutbound || state is PeerTransferState.ActiveInbound
     val failedCount = perFile.count { it is PerFileStatus.Failed }
     val sentCount = perFile.count { it is PerFileStatus.Done }

@@ -277,8 +277,28 @@ class PeerTransferEngineTest {
         advanceTimeBy(15_000L)
         val error = assertIs<PeerTransferState.Error>(engine.state.value)
         assertEquals(TransferErrorReason.NetworkLost, error.reason)
+        assertEquals(Direction.Inbound, error.direction)
         assertEquals(ReceiveEvent.TimedOut, observed.last().event)
         assertEquals(error, observed.last().state)
+    }
+
+    @Test
+    fun `cancelling between files rejects the next upload after dismissal until a new begin`() = runTest {
+        val engine = buildEngine(scope = backgroundScope)
+        engine.handleInbound(ReceiveEvent.Started(2))
+        engine.handleInbound(ReceiveEvent.FileCompleted("first", "/first", 1L))
+        engine.onCancel()
+        val cancelled = assertIs<PeerTransferState.Received>(engine.state.value)
+        assertEquals(PartialOutcome.ReceiverCancelled, cancelled.partialReason)
+        assertEquals(1, cancelled.received)
+        engine.onDismiss()
+        val progress = ReceiveEvent.Progress("next", 0L, 1L)
+        kotlin.test.assertFailsWith<UploadAborted> {
+            engine.receiveUpload(progress) { error("cancelled file must not start") }
+        }
+        assertFalse(engine.handleInbound(ReceiveEvent.BatchCompleted(1)))
+        assertTrue(engine.handleInbound(ReceiveEvent.Started(1)))
+        assertEquals(1L, engine.receiveUpload(progress) { 1L })
     }
 
     @Test

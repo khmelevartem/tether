@@ -213,6 +213,7 @@ object TransferPreviewFixtures {
 
     val errorReceiverSuspended = PeerTransferState.Error(
         reason = TransferErrorReason.ReceiverSuspended,
+        direction = Direction.Inbound,
         sent = 0,
         perFile = emptyList(),
     )

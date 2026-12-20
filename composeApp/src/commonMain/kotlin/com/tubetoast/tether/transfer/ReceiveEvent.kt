@@ -35,6 +35,8 @@ sealed interface ReceiveEvent {
 
     data object ConnectionLost : ReceiveEvent
 
+    data object ReceiverCancelled : ReceiveEvent
+
     data object TimedOut : ReceiveEvent
 
     data object ReceiverSuspended : ReceiveEvent

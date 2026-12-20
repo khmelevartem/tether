@@ -1,10 +1,15 @@
 package com.tubetoast.tether.transfer
 import com.tubetoast.tether.preferences.PeerPreferencesStore
 import com.tubetoast.tether.protocol.PeerIdentity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +19,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -41,6 +47,8 @@ class PeerTransferEngine(
 
     private val inboundLock = Mutex()
     private var inboundTimer: Job? = null
+    private var inboundUpload: Job? = null
+    private var receiverCancelled = false
 
     fun startOutbound(sources: List<FileSource>): Boolean {
         val current = _state.value
@@ -58,6 +66,10 @@ class PeerTransferEngine(
     }
 
     fun onCancel() {
+        if (_state.value.inboundSnapshot() != null) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { handleInbound(ReceiveEvent.ReceiverCancelled) }
+            return
+        }
         activeJob?.cancel()
         activeJob = null
         _state.update { current ->
@@ -69,7 +81,7 @@ class PeerTransferEngine(
         val current = _state.value
         val lastPerFile = when (current) {
             is PeerTransferState.Sent -> current.perFile
-            is PeerTransferState.Error -> current.perFile
+            is PeerTransferState.Error -> if (current.direction == Direction.Outbound) current.perFile else return
             is PeerTransferState.Cancelled -> current.perFile
             else -> return
         }
@@ -253,6 +265,33 @@ class PeerTransferEngine(
 
     internal suspend fun handleInbound(event: ReceiveEvent) = inboundLock.withLock {
         applyInbound(event)
+        !receiverCancelled
+    }
+
+    internal suspend fun receiveUpload(start: ReceiveEvent.Progress, write: suspend () -> Long): Long = coroutineScope {
+        val upload = coroutineContext.job
+        inboundLock.withLock {
+            if (receiverCancelled) throw UploadAborted()
+            inboundUpload = upload
+            applyInbound(start)
+        }
+        try {
+            write()
+        } finally {
+            withContext(NonCancellable) {
+                inboundLock.withLock { if (inboundUpload == upload) inboundUpload = null }
+            }
+        }
+    }
+
+    internal suspend fun commitInbound(event: ReceiveEvent.FileCompleted, commit: () -> Unit) = inboundLock.withLock {
+        currentCoroutineContext().ensureActive()
+        if (receiverCancelled) throw UploadAborted()
+        withContext(NonCancellable) {
+            commit()
+            inboundUpload = null
+            applyInbound(event)
+        }
     }
 
     private suspend fun applyInbound(event: ReceiveEvent) {
@@ -274,7 +313,19 @@ class PeerTransferEngine(
             else -> active.receive(event)
         }
         if (!_state.compareAndSet(current, next)) return
-        if (event is ReceiveEvent.Started) originalSources.value = emptyList()
+        when (event) {
+            is ReceiveEvent.Started -> {
+                originalSources.value = emptyList()
+                receiverCancelled = false
+                inboundUpload?.cancel(UploadAborted())
+            }
+            ReceiveEvent.ReceiverCancelled -> {
+                receiverCancelled = true
+                inboundUpload?.cancel(UploadAborted())
+            }
+            is ReceiveEvent.BatchCompleted -> inboundUpload?.cancel(UploadAborted())
+            else -> Unit
+        }
         if (inboundTimer != currentCoroutineContext().job) inboundTimer?.cancel()
         inboundTimer = when (next) {
             is PeerTransferState.ActiveInbound -> scope.launch {
@@ -338,6 +389,12 @@ class PeerTransferEngine(
                 receivedBytes = completedBytes + event.bytes,
                 perFile = finished + PerFileStatus.Done(event.name, event.bytes, event.savedPath),
             )
+            ReceiveEvent.ReceiverCancelled -> PeerTransferState.Received(
+                received = finished.count { it is PerFileStatus.Done },
+                total = totalFiles,
+                perFile = finished,
+                partialReason = PartialOutcome.ReceiverCancelled,
+            )
             is ReceiveEvent.BatchCompleted -> {
                 val received = minOf(event.received, totalFiles, finished.count { it is PerFileStatus.Done })
                 val missing = totalFiles - received
@@ -367,6 +424,7 @@ class PeerTransferEngine(
                 val failed = if (suspended) FailureReason.ReceiverSuspended else FailureReason.NetworkLost
                 PeerTransferState.Error(
                     reason = reason,
+                    direction = Direction.Inbound,
                     sent = finished.count { it is PerFileStatus.Done },
                     perFile = if (pending ==
                         null
@@ -380,6 +438,8 @@ class PeerTransferEngine(
         }
     }
 }
+
+internal class UploadAborted : CancellationException()
 
 private fun List<PerFileStatus.Failed>.dominantPartialReason(): PartialOutcome {
     val unreadableCount = count { it.reason is FailureReason.Unreadable }

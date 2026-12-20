@@ -3,6 +3,7 @@ package com.tubetoast.tether.network
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PeerAnnouncement
 import com.tubetoast.tether.protocol.SendResult
+import com.tubetoast.tether.transfer.ReceiverCancelledException
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
@@ -30,7 +31,9 @@ import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import ru.pocketbyte.kydra.log.KydraLog
@@ -112,6 +115,9 @@ open class FileClient(
             header(FINGERPRINT_HEADER, requireNotNull(senderFingerprint))
             parameters()
         }
+        if (response.status == HttpStatusCode.Conflict && path == "transfer-end") {
+            throw ReceiverCancelledException()
+        }
         if (response.status.isSuccess()) {
             log.info { "$path sent → ${device.host}:${device.port}" }
             true
@@ -119,6 +125,8 @@ open class FileClient(
             log.warn { "$path rejected → ${device.host}:${device.port} — ${response.status}" }
             false
         }
+    } catch (e: ReceiverCancelledException) {
+        throw e
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -136,10 +144,9 @@ open class FileClient(
         log.info { "sending '$fileName'${totalBytes?.let { " ($it bytes)" } ?: ""} → ${device.host}:${device.port}" }
         return try {
             sendInternal(device, channel, fileName, totalBytes, onProgress)
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Throwable) {
-            SendResult.Failure(e.message ?: e::class.simpleName ?: "unknown error")
+            currentCoroutineContext().ensureActive()
+            SendResult.Failure(e.message ?: e::class.simpleName ?: "unknown error", interrupted = true)
         }
     }
 
@@ -204,6 +211,8 @@ open class FileClient(
         if (response.status == HttpStatusCode.OK) {
             val body = response.body<Map<String, String>>()
             SendResult.Success(body["savedPath"] ?: "")
+        } else if (response.status == HttpStatusCode.Conflict) {
+            SendResult.ReceiverCancelled
         } else {
             val body = response.body<Map<String, String>>()
             SendResult.Failure(body["error"] ?: response.status.description)
@@ -212,7 +221,7 @@ open class FileClient(
         throw e
     } catch (e: Exception) {
         log.error { e withMessage "doSend failed for '$fileName' → ${device.host}:${device.port}" }
-        SendResult.Failure(e.message ?: "unknown error")
+        SendResult.Failure(e.message ?: "unknown error", interrupted = true)
     }
 }
 

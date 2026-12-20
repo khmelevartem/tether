@@ -2,11 +2,14 @@ package com.tubetoast.tether.network
 
 import com.tubetoast.tether.discovery.DiscoveredDevicesStore
 import com.tubetoast.tether.protocol.Device
+import com.tubetoast.tether.transfer.BatchOutcome
 import com.tubetoast.tether.transfer.BatchProgress
 import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.FakeFileSource
 import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.PeerUnreachableException
+import com.tubetoast.tether.transfer.PerFileStatus
+import com.tubetoast.tether.transfer.TransferErrorReason
 import com.tubetoast.tether.transfer.toPeerIdentity
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -74,6 +77,57 @@ class PeerFileSenderTest {
         assertEquals("12", requests.first().url.parameters["totalBytes"])
         assertEquals("2", requests.last().url.parameters["sentFiles"])
         assertEquals("false", requests.last().url.parameters["cancelled"])
+    }
+
+    private suspend fun TestScope.retryEnd(second: HttpStatusCode): BatchProgress.Completed {
+        val requests = mutableListOf<HttpRequestData>()
+        val http = HttpClient(MockEngine) {
+            install(HttpTimeout)
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    requests += request
+                    respond("", if (requests.size == 1) HttpStatusCode.ServiceUnavailable else second)
+                }
+            }
+        }
+        val store = DiscoveredDevicesStore().also { it.upsert(device) }
+        val sender = PeerFileSender(FileClient(http, senderFingerprint = "ab".repeat(32)), store)
+        var uploads = 0
+        val batch = BatchSender(
+            sendOne = { _, _ -> uploads++ },
+            end = { sent, cancelled -> sender.end(device.toPeerIdentity(), sent, cancelled) },
+            connectionMonitor = NoOpConnectionMonitor,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val terminal = mutableListOf<BatchProgress.Completed>()
+        try {
+            batch.run(listOf(FakeFileSource("confirmed", 1))) { if (it is BatchProgress.Completed) terminal.add(it) }
+        } finally {
+            http.close()
+        }
+        assertEquals(1, uploads)
+        assertEquals(2, requests.size)
+        assertEquals(requests.first().url, requests.last().url)
+        assertEquals("1", requests.last().url.parameters["sentFiles"])
+        assertTrue(terminal.single().perFile.single() is PerFileStatus.Done)
+        return terminal.single()
+    }
+
+    @Test
+    fun `a transient end failure retries only the identical control request`() = runTest {
+        assertEquals(BatchOutcome.AllSent, retryEnd(HttpStatusCode.OK).outcome)
+    }
+
+    @Test
+    fun `failed end retry reports an error without making delivered rows retryable`() = runTest {
+        val result = retryEnd(HttpStatusCode.ServiceUnavailable)
+        assertEquals(BatchOutcome.Failed(TransferErrorReason.PeerUnreachable, 1), result.outcome)
+    }
+
+    @Test
+    fun `receiver cancellation on the second end stops retries and preserves delivery`() = runTest {
+        assertEquals(BatchOutcome.Cancelled(1, emptyList()), retryEnd(HttpStatusCode.Conflict).outcome)
     }
 
     private fun TestScope.clientWith(status: HttpStatusCode, body: String): FileClient =

@@ -16,6 +16,8 @@ Each Tether request in a transfer carries the sender’s `X-Tether-Fingerprint` 
 
 Both control requests have empty bodies and return `200 OK` on success. Missing or invalid control fields and malformed fingerprints return `400 Bad Request`.
 
+Cancelling at the receiver aborts the current write and keeps all committed files. The receiver returns `409 Conflict` with `{"error":"receiver_cancelled"}` on the interrupted upload and any further uploads for that transfer. The sender stops the queue on this status or a broken request pipe. The end response repeats the cancellation status in case the pipe closed before the upload response arrived. A new begin resets cancellation for that sender.
+
 ### Upload
 
 The sender supplies, per request:

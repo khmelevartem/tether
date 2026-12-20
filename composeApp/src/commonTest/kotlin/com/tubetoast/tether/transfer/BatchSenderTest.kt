@@ -66,6 +66,27 @@ class BatchSenderTest {
         assertEquals(listOf(1 to true), ends)
     }
 
+    @Test
+    fun `broken upload pipe stops the queue and reads cancellation from the end response`() = runTest {
+        val sent = mutableListOf<String>()
+        val sender = BatchSender(
+            sendOne = { source, _ ->
+                sent.add(source.name)
+                throw UploadInterruptedException("broken pipe")
+            },
+            end = { count, cancelled ->
+                assertEquals(0, count)
+                assertFalse(cancelled)
+                throw ReceiverCancelledException()
+            },
+            connectionMonitor = FakeConnectionMonitor(),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val result = sender.run(sources("a", "b")) {}
+        assertEquals(BatchOutcome.Cancelled(0, listOf("a", "b")), result)
+        assertEquals(listOf("a"), sent)
+    }
+
     private fun instantSend(): suspend (FileSource, (Long, Long?) -> Unit) -> Unit =
         { src, onProgress -> onProgress(src.sizeBytes ?: 0L, src.sizeBytes) }
 
