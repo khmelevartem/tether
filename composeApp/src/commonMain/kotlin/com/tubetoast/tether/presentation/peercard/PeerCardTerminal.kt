@@ -27,6 +27,7 @@ import com.tubetoast.tether.presentation.transfer.OpenHint
 import com.tubetoast.tether.presentation.transfer.canRetry
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.transfer.PeerTransferState
+import com.tubetoast.tether.transfer.TransferErrorReason
 import com.tubetoast.tether.ui.designsystem.BodyText
 import com.tubetoast.tether.ui.designsystem.Button
 import com.tubetoast.tether.ui.designsystem.DismissCloseButton
@@ -161,6 +162,7 @@ internal fun PeerCardError(
         }
 
         BodyText(text = errorCardCopy(state, device), color = colors.error)
+        if (state.reason == TransferErrorReason.ReceiverSuspended) return@PeerCardShell
 
         if (!isOnline && canRetry) {
             LabelText(text = "$peerName is offline")

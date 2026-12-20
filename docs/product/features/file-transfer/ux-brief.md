@@ -43,8 +43,8 @@ DeviceListScreen  (existing — touched)
                                                                   │
                                                   (PeerCard → Active outbound)
       │
-      └── PeerCard in any non-Idle state (Active outbound / Active inbound /
-              Sent / Received / Cancelled / Error)
+      └── PeerCard with transfer details (Active outbound / Active inbound /
+              Sent / Received / Cancelled / Error except iOS interruption)
                                                                   │
                                                        [Show details →]
                                                                   │
@@ -221,7 +221,7 @@ Persistent — does not self-dismiss.
 - Error indicator (illustration distinct from the progress and searching states).
 - Error copy (see error matrix below).
 - [Dismiss × button] on both sides. Only senders see [Retry], disabled while the peer is offline.
-- [Show details →] opens the per-file outcome even if every file failed.
+- [Show details →] opens the per-file outcome even if every file failed. An iOS interruption (Flow 9) offers only [Dismiss ×].
 
 **Sender error matrix**
 
@@ -261,7 +261,7 @@ Brief inline state. Persistent — does not self-dismiss.
 - Tap [Dismiss × button] (Received / Sent / Error / Cancelled): clears that state; card returns to Idle.
 - Tap [Retry button] (Error, enabled): re-initiates transfer to peer with only un-received files. Card returns to Active outbound state.
 - Tap [Retry button] (Error, disabled): no action (button is non-interactive; grayed).
-- Tap [Show details →] (Active outbound / Active inbound / Sent / Received / Cancelled / Error): navigates to TransferDetailsScreen. In Active states the screen opens in its in-progress mode.
+- Tap [Show details →] to open TransferDetailsScreen. In Active states the screen opens in its in-progress mode.
 
 **Copy.**
 
@@ -289,13 +289,13 @@ Brief inline state. Persistent — does not self-dismiss.
 - "Couldn't save on \<peer\>. Free up space and try again."
 - "Couldn't send to \<peer\>. Try again."
 - "Retry" (button label on Error state)
-- "Show details →" (navigation button label — available in Active, Sent, Received, Cancelled, and Error states)
+- "Show details →" (navigation button label)
 - "Cancelled"
 
 **Per-platform deltas.**
 
 - Android: "Files → Downloads → Tether" for the default folder. For a chosen folder, show its display name. Keep storage identifiers out of the hint.
-- iOS: "Files → On My iPhone → Tether" for documents or "Check your Photos library." for media moved to Photos. iOS suspension state: when OS suspends Tether mid-inbound transfer, on next foreground the card shows a special variant of Error with copy: "Transfer from \<peer\> was interrupted. Ask \<peer\> to send again." — a [Dismiss × button] is the only affordance (no [Retry button] since the receiver cannot retry; sender must re-initiate).
+- iOS: "Files → On My iPhone → Tether" for documents or "Check your Photos library." for media moved to Photos. After suspension, an unfinished transfer enters the reconnect window on foreground (Flow 9).
 - macOS: [i] info icon uses a popover (hover or click) instead of a tooltip. Show "Finder → \<saved folder\>" on open failure.
 - Desktop JVM: [i] info icon uses a hover tooltip. Show "File Explorer → \<saved folder\>" on Windows or "File manager → \<saved folder\>" on Linux.
 
@@ -440,7 +440,7 @@ Brief inline state. Persistent — does not self-dismiss.
 
 **Purpose.** Supplementary per-file view of a transfer — during transit, after full success, after partial failure, after cancel, or after error. Always opt-in via [Show details →] on the PeerCard; the card remains the primary transfer surface.
 
-**Entry points.** Tapping [Show details →] on a PeerCard in any of: Active outbound, Active inbound, Sent (full), Sent (partial), Received (full), Received (partial), Cancelled, or Error.
+**Entry points.** [Show details →] on Active, Sent, Received, Cancelled and Error cards, except for the iOS interruption in Flow 9.
 
 **Layout.**
 
@@ -665,17 +665,16 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
 2. PeerCard transitions to Connection paused / reconnecting state: "Reconnecting to \<peer\>… (\<countdown\>s)". Countdown from `RECONNECTION_TIMEOUT` (default 15 s).
 3. If connection restores within `RECONNECTION_TIMEOUT`: transfer resumes silently. PeerCard returns to Active outbound / Active inbound.
 4. If `RECONNECTION_TIMEOUT` elapses without reconnection: PeerCard transitions to Error state with appropriate error copy.
-5. User taps [Retry button]: re-initiates transfer to the same peer (if peer is reachable). Card returns to Active outbound.
+5. Only the sender can tap [Retry] once the peer is reachable. The sender’s card returns to Active outbound.
 6. User taps [Dismiss × button] (on PeerCard error): card returns to Idle.
 
 ### Flow 9 — iOS foreground suspension during inbound transfer
 
 1. Inbound transfer is in progress on receiver's iOS device. Receiver's PeerCard is in Active inbound.
 2. User locks screen or OS suspends Tether.
-3. Transfer dies. No completion notification fires. Partial file discarded.
-4. User brings Tether to foreground.
-5. Receiver's PeerCard transitions to iOS-suspension Error variant: "Transfer from \<peer\> was interrupted. Ask \<peer\> to send again." [Dismiss × button] only (no [Retry button]).
-6. Sender's PeerCard transitions to Error state: "\<peer\> is no longer reachable. Try again."
+3. On return to the foreground, each unfinished inbound card shows “Reconnecting to \<peer\>… (15s)”. A transfer that finished before suspension keeps its receipt.
+4. If the sender reconnects during the countdown, the card returns to Active inbound. The sender resends the interrupted file from the beginning.
+5. On timeout, Tether discards incomplete data and shows “Transfer from \<peer\> was interrupted. Ask \<peer\> to send again.” The only action is [Dismiss ×]. No completion notification fires.
 
 ### Flow 10 — Drag-and-drop onto Tether window (macOS / Desktop)
 
@@ -688,7 +687,7 @@ The drop is accepted at the window root — on any screen, not only DeviceListSc
 
 ### Flow 11 — View transfer details (per-file)
 
-1. A transfer is in any non-Idle state (Active outbound, Active inbound, Sent, Received, Cancelled, Error). PeerCard shows [Show details →] button.
+1. The user finds [Show details →] on an active or completed transfer card. The iOS interruption error (Flow 9) offers only [Dismiss ×].
 2. User taps [Show details →] → TransferDetailsScreen opens. In active states, the screen renders in in-progress mode; in terminal states, the appropriate terminal layout.
 3. Flat list renders in OS-picker order; each row carries a status indicator (Queued / In progress / Done / Failed). Aggregate strip above the list summarises counts. Row positions stay stable as statuses evolve.
 4. On a completed inbound row, the user opens a file or its folder. If the OS cannot open it, the row shows where to find it.
@@ -720,7 +719,7 @@ The **picker-mode chooser sheet** is a bottom-sheet modal overlaid on DeviceList
 
 **LargeSelectionConfirmDialog** is a modal dialog. It can appear over DeviceListScreen (if triggered from the picker sheet or from drag-drop). Dismissing returns to DeviceListScreen.
 
-**TransferDetailsScreen** is pushed onto the navigation stack from DeviceListScreen (triggered by tapping [Show details →] on a PeerCard in any non-Idle state). Back returns to DeviceListScreen; the PeerCard underneath retains its current state (active or terminal).
+**TransferDetailsScreen** is pushed onto the navigation stack from DeviceListScreen (triggered by tapping [Show details →] on a PeerCard). Back returns to DeviceListScreen; the PeerCard underneath retains its current state (active or terminal).
 
 **SettingsSection — File Transfer** lives within the existing settings navigation surface. It does not introduce a new navigation root.
 
@@ -768,8 +767,8 @@ The **picker-mode chooser sheet** is a bottom-sheet modal overlaid on DeviceList
 13. **Large-selection confirm dialog** — destructive-default modal dialog with real file count and size; "Don't show again" checkbox; default focus on [Cancel button]. Applies on all platforms wherever a selection exceeds the threshold.
 14. **Per-file row** — single component used for every file in TransferDetailsScreen, position stable in OS-picker order; trailing slot renders one of five status indicators (Queued / In progress / Done / Failed-sender-retryable / Failed-non-retryable).
 15. **Aggregate transfer-counts strip** — single-line summary above the per-file list; recomputes live ("\<X\> of \<Y\> sent · \<K\> failed", K-clause omitted when zero).
-16. **Retry-failed-files button** — primary button on Error PeerCard that is disabled (grayed) when the peer is offline.
-17. **Navigational transfer-details button** — [Show details →] button on PeerCard in Active outbound, Active inbound, Sent, Received, Cancelled, and Error states; opens TransferDetailsScreen.
+16. **Retry-failed-files button** — primary button on the sender’s Error PeerCard that is disabled (grayed) when the peer is offline.
+17. **Navigational transfer-details button** — [Show details →] opens TransferDetailsScreen from PeerCard.
 18. **Per-row retry affordance** — on TransferDetailsScreen, a Failed row (sender-side) is itself tappable to retry that single file; row stays in place, trailing status indicator transitions Failed → In progress → Done (or back to Failed). Disabled (non-tappable, with inline helper "\<peer\> is offline") when peer is offline.
 19. **Per-row cancel button** — [× button] adjacent to the trailing status indicator on Queued and In progress rows (sender-side only). Tap cancels that single file; row transitions to Failed with the inline helper "Cancelled by you"; [Retry] remains available.
 20. **Retry-all-failed CTA** — [Retry all →] button below the aggregate strip on TransferDetailsScreen when ≥1 Failed row exists; sender-side only.

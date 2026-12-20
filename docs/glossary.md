@@ -54,7 +54,7 @@ Engineering concepts. The vocabulary [`architect`](../.codex/agents/architect.to
 - **Composition root** — the platform entry point that constructs the DI container; by extension, the `AppContainer` instance it constructs. (see [dependency-injection.md](engineering/dependency-injection.md))
 - **Container** — the DI container that holds singletons for one process lifetime; the construct that lives at the composition root.
 - **Session** — the post-rendezvous logical connection between two peers, lasting from `/hello` until either side closes it.
-- **Reconnect window** — the bounded time after a connection drop during which an active transfer waits for the peer to reappear and resumes from where it left off; expiry yields a definitive `NetworkLost` failure.
+- **Reconnect window** — the time allowed for a peer to reconnect and resend the interrupted file from the beginning. On timeout, Tether reports connection loss or, after iOS suspends the receiver, an interrupted transfer.
 - **Drift** — a usage of a term that contradicts its glossary definition, or absence of a glossary entry for a term that recurs across long-lived artifacts.
 - **Living doc** — a `docs/engineering/<name>.md` artifact that captures the present-tense rules for a subsystem; distinct from an ADR (one-time decision) and a knowledge entry (solved-problem note).
 - **Long-lived artifact** — any prose surface that outlives the task that birthed it: `AGENTS.md`, `docs/`, `.agents/**`, `.codex/**`, KDoc, inline comments, error messages. Governed by the discipline in [long-lived-artifacts.md](engineering/long-lived-artifacts.md). _Avoid:_ doc, documentation when the lifetime contrast with task-scoped prose (commit message, PR description) is what matters.
