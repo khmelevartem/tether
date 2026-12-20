@@ -29,8 +29,11 @@ import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.debug
 import ru.pocketbyte.kydra.log.error
 import ru.pocketbyte.kydra.log.info
+import ru.pocketbyte.kydra.log.warn
 import ru.pocketbyte.kydra.log.wrapper.withTag
 
+internal const val FINGERPRINT_HEADER = "X-Tether-Fingerprint"
+private val fingerprintPattern = Regex("[0-9a-f]{64}")
 internal const val UPLOAD_BUFFER_SIZE = 64 * 1024
 
 internal fun dedupFilename(leafName: String, exists: (candidate: String) -> Boolean): String {
@@ -130,7 +133,48 @@ internal fun Application.installFileServerRoutes(
             }
             call.respond(HttpStatusCode.OK, PairResponse(publicKey = serverPublicKey))
         }
+        post("/transfer-begin") {
+            val fingerprint = call.request.headers[FINGERPRINT_HEADER]
+            val files = call.request.queryParameters["totalFiles"]?.toIntOrNull()
+            val rawBytes = call.request.queryParameters["totalBytes"]
+            val bytes = rawBytes?.toLongOrNull()
+            if (fingerprint == null ||
+                !fingerprintPattern.matches(fingerprint) ||
+                files == null ||
+                files <= 0 ||
+                (rawBytes != null && (bytes == null || bytes < 0))
+            ) {
+                log.warn { "rejected invalid transfer-begin" }
+                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_transfer_begin"))
+                return@post
+            }
+            log.info { "transfer-begin from $fingerprint — $files files, $bytes bytes" }
+            call.respond(HttpStatusCode.OK)
+        }
+        post("/transfer-end") {
+            val fingerprint = call.request.headers[FINGERPRINT_HEADER]
+            val sent = call.request.queryParameters["sentFiles"]?.toIntOrNull()
+            val cancelled = call.request.queryParameters["cancelled"]?.toBooleanStrictOrNull()
+            if (fingerprint == null ||
+                !fingerprintPattern.matches(fingerprint) ||
+                sent == null ||
+                sent < 0 ||
+                cancelled == null
+            ) {
+                log.warn { "rejected invalid transfer-end" }
+                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_transfer_end"))
+                return@post
+            }
+            log.info { "transfer-end from $fingerprint — $sent files, cancelled=$cancelled" }
+            call.respond(HttpStatusCode.OK)
+        }
         post("/upload") {
+            val fingerprint = call.request.headers[FINGERPRINT_HEADER]
+            if (fingerprint != null && !fingerprintPattern.matches(fingerprint)) {
+                log.warn { "rejected invalid upload fingerprint" }
+                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_fingerprint"))
+                return@post
+            }
             val rawName = call.request.rawQueryParameters["name"]
             val relativePath = rawName?.let { PathSanitization.sanitizeRelativePath(it) }
             if (relativePath == null) {
@@ -159,7 +203,9 @@ internal fun Application.installFileServerRoutes(
                     }
                     storage.commit(resolved)
                     uploadComplete = true
-                    log.info { "received '$relativePath' — $bytesWritten bytes → ${resolved.destination}" }
+                    log.info {
+                        "received '$relativePath' from $fingerprint — $bytesWritten bytes → ${resolved.destination}"
+                    }
                     call.respond(HttpStatusCode.OK, mapOf("savedPath" to resolved.destination))
                 }
             } catch (e: Exception) {

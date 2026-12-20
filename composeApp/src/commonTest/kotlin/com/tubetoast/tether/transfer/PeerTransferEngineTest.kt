@@ -1,9 +1,12 @@
 package com.tubetoast.tether.transfer
 import com.tubetoast.tether.preferences.FakePeerPreferencesStore
 import com.tubetoast.tether.protocol.PeerIdentity
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -121,6 +124,41 @@ class PeerTransferEngineTest {
         runCurrent()
 
         assertIs<PeerTransferState.Cancelled>(engine.state.value)
+    }
+
+    @Test
+    fun `a new transfer waits for the cancelled transfer end and keeps its claimed state`() = runTest {
+        val frames = mutableListOf<String>()
+        val finish = CompletableDeferred<Unit>()
+        val engine = PeerTransferEngine(
+            peer = peer,
+            batchSenderFactory = {
+                BatchSender(
+                    begin = { _, _ -> frames.add("begin") },
+                    sendOne = { source, _ -> if (source.name == "first") awaitCancellation() },
+                    end = { _, cancelled ->
+                        if (cancelled) finish.await()
+                        frames.add("end $cancelled")
+                    },
+                    connectionMonitor = FakeConnectionMonitor(),
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                )
+            },
+            scope = backgroundScope,
+            peerPreferencesStore = FakePeerPreferencesStore(),
+        )
+        engine.startOutbound(listOf(FakeFileSource("first", 10L)))
+        runCurrent()
+        engine.onCancel()
+        engine.onDismiss()
+        assertTrue(engine.startOutbound(listOf(FakeFileSource("second", 20L))))
+        runCurrent()
+        assertEquals(listOf("begin"), frames)
+        assertIs<PeerTransferState.ActiveOutbound.Claimed>(engine.state.value)
+        finish.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("begin", "end true", "begin", "end false"), frames)
+        assertIs<PeerTransferState.Sent>(engine.state.value)
     }
 
     @Test

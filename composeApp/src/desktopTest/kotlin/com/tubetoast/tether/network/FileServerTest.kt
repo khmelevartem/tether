@@ -11,6 +11,7 @@ import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -81,6 +82,31 @@ class FileServerTest {
         )
         startedServer = server
         return server
+    }
+
+    @Test
+    fun `transfer framing accepts unknown sizes and rejects invalid attribution and counts`() {
+        val url = "http://localhost:${newServer().start()}"
+        val fingerprint = "12".repeat(32)
+        HttpClient(CIO).use { client ->
+            runBlocking {
+                suspend fun post(path: String, sender: String? = fingerprint) = client
+                    .post("$url/$path") {
+                        sender?.let { header("X-Tether-Fingerprint", it) }
+                    }.status
+                val begin = "transfer-begin?totalFiles=1"
+                val end = "transfer-end?sentFiles=0&cancelled=true"
+                assertEquals(HttpStatusCode.OK, post(begin))
+                assertEquals(HttpStatusCode.OK, post(end))
+                assertEquals(HttpStatusCode.BadRequest, post(begin, null))
+                assertEquals(HttpStatusCode.BadRequest, post(end, "invalid"))
+                assertEquals(HttpStatusCode.BadRequest, post("upload?name=file", "invalid"))
+                assertEquals(HttpStatusCode.BadRequest, post("$begin&totalBytes=-1"))
+                assertEquals(HttpStatusCode.BadRequest, post("transfer-begin?totalFiles=0"))
+                assertEquals(HttpStatusCode.BadRequest, post("transfer-end?sentFiles=-1&cancelled=false"))
+                assertEquals(HttpStatusCode.BadRequest, post("transfer-end?sentFiles=1&cancelled=other"))
+            }
+        }
     }
 
     @Test
