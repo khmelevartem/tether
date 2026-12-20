@@ -5,7 +5,7 @@ How Tether keeps a single shared vocabulary between humans and AI agents.
 Two artifacts work together:
 
 - The **glossary** — one file at [`docs/glossary.md`](../glossary.md) that holds every load-bearing term Tether uses across product, engineering, and platform layers.
-- The **`review-glossary` agent** at [`.claude/agents/review-glossary.md`](../../.claude/agents/review-glossary.md) — a sub-agent that samples load-bearing nouns in a diff against the glossary, flags drift, and flags terms used without an entry. It does not edit the glossary itself.
+- The **`review-glossary` agent** at [`.codex/agents/review-glossary.toml`](../../.codex/agents/review-glossary.toml) — a sub-agent that samples load-bearing nouns in a diff against the glossary, flags drift, and flags terms used without an entry. It does not edit the glossary itself.
 
 ## The glossary
 

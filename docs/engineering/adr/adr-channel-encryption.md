@@ -138,7 +138,7 @@ What we lose either way is the Ktor *routing DSL* — replaced by a small route 
 - Unit on JVM: `TlsIdentity.jvm`, custom `X509TrustManager`, round-trip via `SSLSocketPair` localhost.
 - Unit on Apple: `TlsIdentity.apple` builds a parsable cert (verify by feeding through JVM `KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(publicKey.encoded))`; this is already the contract pattern from #116).
 - Integration on `iosSimulatorArm64`: server in K/N test, client on JVM — single TLS round-trip with 1 MB payload, plus tampered-pin negative case.
-- Smoke: extend `.claude/skills/smoke-test/SKILL.md` Desktop↔Desktop block with `openssl s_client -connect ... -showcerts -no-CAfile` and assert the server cert chain length is 1 and matches the device pin.
+- Smoke: extend `.agents/skills/smoke-test/SKILL.md` Desktop↔Desktop block with `openssl s_client -connect ... -showcerts -no-CAfile` and assert the server cert chain length is 1 and matches the device pin.
 
 ## Considered and rejected
 

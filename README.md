@@ -90,14 +90,13 @@ Via the Desktop JVM target (same as Windows / Linux): `./gradlew :composeApp:run
 ./scripts/run-all.sh --ios-device "iPhone 17 Pro"
 ```
 
-Requires: `tether` in `PATH` (see Desktop CLI above), at least one AVD (create in Android Studio once — Studio itself is not needed when running the script), Xcode installed with simulators. This is a dev convenience for parallel manual verification; it does not replace `./gradlew allTests` and `/smoke-test`.
+Requires: `tether` in `PATH` (see Desktop CLI above), at least one AVD (create in Android Studio once — Studio itself is not needed when running the script), Xcode installed with simulators. This is a dev convenience for parallel manual verification; it does not replace `./gradlew allTests` and `$smoke-test`.
 
 ## For contributors
 
-- [CLAUDE.md](CLAUDE.md) — what an AI agent or new contributor must know: architecture invariants, git conventions, worktree discipline.
+- [AGENTS.md](AGENTS.md) — what an AI agent or new contributor must know: architecture invariants, git conventions, worktree discipline.
 - [docs/engineering/](docs/engineering/README.md) — architecture and code-writing rules (DI, modules, testing).
-- [.claude/skills/](.claude/skills/) — multi-agent skills and workflow orchestrations (`/implement`, `/code-review`, `/close-issue`, `/retro`, `/grooming`, …).
-- [.claude/commands/](.claude/commands/) — single-file prompt templates (`/rebase`, `/progress-boring`).
+- [Codex workflows](.agents/README.md) — setup, skills, agents and hooks. Try `$choose-issue`, `$implement`, `$code-review` or `$session-health`.
 
 Tests:
 ```bash

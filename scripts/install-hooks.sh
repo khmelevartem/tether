@@ -140,8 +140,6 @@ echo "✅ Pre-push hook installed at $PUSH_HOOK_FILE"
 # Symptom: after resolving a conflict and running `git rebase --continue`,
 # COMMIT_EDITMSG loses its subject line — the first meaningful line is either
 # a trailer or plain body text, never the original `#<N>: ...` subject.
-# Reproducible in Claude Code's environment, likely caused by a GIT_EDITOR
-# that truncates COMMIT_EDITMSG.
 #
 # Fix: when the first meaningful line of COMMIT_EDITMSG does not match our
 # commit convention (`#<N>: …`, `retro from #<N>: …`, `plan sprint <N>: …`),
@@ -165,7 +163,7 @@ REBASE_MSG="$GIT_DIR/rebase-merge/message"
 FIRST_LINE=$(grep -vE '^#([[:space:]]|$)' "$COMMIT_MSG_FILE" | grep -v '^[[:space:]]*$' | head -1)
 
 # Restore unless the first meaningful line already matches a valid subject:
-# `#<N>: …`, `retro from #<N>: …`, or `plan sprint <N>: …` (see CLAUDE.md §Git conventions).
+# `#<N>: …`, `retro from #<N>: …`, or `plan sprint <N>: …` (see AGENTS.md §Git conventions).
 if ! echo "$FIRST_LINE" | grep -qE '^(#[0-9]+|retro from #[0-9]+|plan sprint [0-9]+):'; then
   cp "$REBASE_MSG" "$COMMIT_MSG_FILE"
   echo "ℹ️  prepare-commit-msg: restored subject from rebase-merge/message" >&2
@@ -179,7 +177,7 @@ echo "✅ prepare-commit-msg hook installed at $PREPARE_HOOK_FILE"
 
 # ---------------------------------------------------------------------------
 # commit-msg: enforce the subject convention after the editor closes.
-# Valid subjects (see CLAUDE.md §Git conventions):
+# Valid subjects (see AGENTS.md §Git conventions):
 #   #<N>: …            retro from #<N>: …            plan sprint <N>: …
 # ---------------------------------------------------------------------------
 MSG_HOOK_FILE="$HOOK_DIR/commit-msg"
