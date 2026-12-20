@@ -46,6 +46,7 @@ class RootComponentMainThreadTest {
 
     private fun buildFactory(scope: CoroutineScope): RootComponentFactory =
         RootComponentFactory(
+            receiptNotifications = fakeReceiptNotifications(scope),
             peersRepository = FakePeersRepository(),
             peerTransferEngineRegistry = fakePeerTransferEngineRegistry(scope),
             pendingFilesRepository = PendingFilesRepository(),

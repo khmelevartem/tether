@@ -2,8 +2,11 @@ package com.tubetoast.tether.presentation.transfer
 
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.transfer.Direction
+import com.tubetoast.tether.transfer.OpenTarget
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PerFileStatus
+import com.tubetoast.tether.transfer.actionFor
+import com.tubetoast.tether.transfer.folderFor
 
 data class OpenFailure(
     val hint: String,
@@ -18,7 +21,54 @@ data class PeerCardState(
     val isOnline: Boolean,
     val device: Device,
     val openFailure: OpenFailure? = null,
+    val actions: ReceiptActions = transfer.receiptActions(device.name),
 )
+
+data class OpenAction(
+    val label: String,
+    val description: String,
+    internal val target: OpenTarget,
+)
+
+data class ReceiptActions(
+    val card: OpenAction? = null,
+    val rows: Map<PerFileStatus.Done, List<OpenAction>> = emptyMap(),
+)
+
+private fun OpenTarget?.action(
+    filename: String,
+    folderDescription: String = "Open folder containing $filename",
+): OpenAction? = when (this) {
+    is OpenTarget.File -> OpenAction("Open file", "Open $filename", this)
+    is OpenTarget.Folder -> OpenAction("Open folder", folderDescription, this)
+    OpenTarget.Photos -> OpenAction("Open Photos", "Open Photos", OpenTarget.Photos)
+    OpenTarget.Details, null -> null
+}
+
+internal fun List<PerFileStatus.Done>.rowActions(previous: Map<PerFileStatus.Done, List<OpenAction>> = emptyMap()) =
+    associateWith { file ->
+        previous[file] ?: listOfNotNull(
+            actionFor(listOf(file)).action(file.name),
+            folderFor(file).action(file.name),
+        )
+    }
+
+private val noActions = ReceiptActions()
+
+internal fun PeerTransferState.receiptActions(peerName: String, previous: ReceiptActions = noActions): ReceiptActions {
+    if (!isInbound) return noActions
+    val files = perFileList().filterIsInstance<PerFileStatus.Done>()
+    val card = if (this is PeerTransferState.Received) {
+        actionFor(files).action(files.singleOrNull()?.name.orEmpty(), "Open folder for files from $peerName")
+    } else {
+        null
+    }
+    if (card == previous.card && files.size == previous.rows.size && files.all { it in previous.rows }) return previous
+    return ReceiptActions(card, files.rowActions(previous.rows))
+}
+
+internal val PeerTransferState.Error.canRetry: Boolean
+    get() = direction == Direction.Outbound && perFile.any { it is PerFileStatus.Failed }
 
 internal val PeerTransferState.isInbound: Boolean
     get() = when (this) {

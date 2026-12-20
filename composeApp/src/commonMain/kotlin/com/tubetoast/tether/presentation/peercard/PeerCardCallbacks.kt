@@ -1,6 +1,6 @@
 package com.tubetoast.tether.presentation.peercard
 
-import com.tubetoast.tether.transfer.OpenTarget
+import com.tubetoast.tether.presentation.transfer.OpenAction
 
 data class PeerCardCallbacks(
     val onToggleExpand: () -> Unit,
@@ -9,7 +9,7 @@ data class PeerCardCallbacks(
     val onDismiss: () -> Unit,
     val onRetryOutbound: () -> Unit,
     val onShowDetails: () -> Unit,
-    val onOpenFiles: (OpenTarget) -> Unit,
+    val onOpenFiles: (OpenAction) -> Unit,
     /** Called when the card body is tapped while pending files exist. Null means the tap is a no-op. */
     val onClick: (() -> Unit)? = null,
 )

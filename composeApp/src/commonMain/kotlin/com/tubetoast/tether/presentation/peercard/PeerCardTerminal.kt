@@ -21,13 +21,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.unit.dp
+import com.tubetoast.tether.presentation.transfer.OpenAction
 import com.tubetoast.tether.presentation.transfer.OpenButton
 import com.tubetoast.tether.presentation.transfer.OpenHint
+import com.tubetoast.tether.presentation.transfer.canRetry
 import com.tubetoast.tether.protocol.Device
-import com.tubetoast.tether.transfer.Direction
 import com.tubetoast.tether.transfer.PeerTransferState
-import com.tubetoast.tether.transfer.PerFileStatus
-import com.tubetoast.tether.transfer.actionFor
 import com.tubetoast.tether.ui.designsystem.BodyText
 import com.tubetoast.tether.ui.designsystem.Button
 import com.tubetoast.tether.ui.designsystem.DismissCloseButton
@@ -67,6 +66,7 @@ internal fun PeerCardSent(
 @Composable
 internal fun PeerCardReceived(
     state: PeerTransferState.Received,
+    openAction: OpenAction?,
     device: Device,
     callbacks: PeerCardCallbacks,
     modifier: Modifier = Modifier,
@@ -92,17 +92,11 @@ internal fun PeerCardReceived(
             text = receivedCardCopy(state, device),
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
         )
-        val files = state.perFile.filterIsInstance<PerFileStatus.Done>()
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(TetherTheme.spacing.lg, Alignment.End),
         ) {
-            OpenButton(
-                target = actionFor(files),
-                filename = files.singleOrNull()?.name.orEmpty(),
-                folderDescription = "Open folder for files from $peerName",
-                onOpen = callbacks.onOpenFiles,
-            )
+            if (openAction != null) OpenButton(openAction, callbacks.onOpenFiles)
             Button(
                 label = "Show details →",
                 onClick = callbacks.onShowDetails,
@@ -145,7 +139,8 @@ internal fun PeerCardError(
 ) {
     val colors = TetherTheme.colors
     val peerName = device.name
-    val retryEnabled = isOnline && state.direction == Direction.Outbound
+    val canRetry = state.canRetry
+    val retryEnabled = isOnline && canRetry
     val retryDesc = if (retryEnabled) {
         "Retry sending to $peerName"
     } else {
@@ -167,7 +162,7 @@ internal fun PeerCardError(
 
         BodyText(text = errorCardCopy(state, device), color = colors.error)
 
-        if (!isOnline && state.direction == Direction.Outbound) {
+        if (!isOnline && canRetry) {
             LabelText(text = "$peerName is offline")
         }
 
@@ -181,7 +176,7 @@ internal fun PeerCardError(
                 onClick = callbacks.onShowDetails,
                 contentDescription = "Show transfer details for $peerName",
             )
-            if (state.direction == Direction.Outbound) {
+            if (canRetry) {
                 Button(
                     label = "Retry",
                     onClick = callbacks.onRetryOutbound,
@@ -311,6 +306,7 @@ private fun PreviewReceivedMixed(@PreviewParameter(Themes::class) dark: Boolean)
     PreviewSurface(darkTheme = dark) {
         PeerCardReceived(
             state = TransferPreviewFixtures.receivedMixed,
+            openAction = TransferPreviewFixtures.mixedActions.card,
             device = TransferPreviewFixtures.device,
             callbacks = previewCallbacks(),
         )
@@ -322,6 +318,7 @@ private fun PreviewReceivedSingleFailure(@PreviewParameter(Themes::class) dark: 
     PreviewSurface(darkTheme = dark) {
         PeerCardReceived(
             state = TransferPreviewFixtures.receivedSingle,
+            openAction = TransferPreviewFixtures.singleActions.card,
             device = TransferPreviewFixtures.device,
             openHint = TransferPreviewFixtures.openFailure,
             callbacks = previewCallbacks(),
@@ -334,6 +331,7 @@ private fun PreviewReceivedPhotos(@PreviewParameter(Themes::class) dark: Boolean
     PreviewSurface(darkTheme = dark) {
         PeerCardReceived(
             state = TransferPreviewFixtures.receivedPhotos,
+            openAction = TransferPreviewFixtures.photoActions.card,
             device = TransferPreviewFixtures.device,
             callbacks = previewCallbacks(),
         )
@@ -345,6 +343,7 @@ private fun PreviewReceivedFull(@PreviewParameter(Themes::class) dark: Boolean) 
     PreviewSurface(darkTheme = dark) {
         PeerCardReceived(
             state = TransferPreviewFixtures.receivedFull,
+            openAction = TransferPreviewFixtures.folderActions.card,
             device = TransferPreviewFixtures.device,
             callbacks = previewCallbacks(),
         )
@@ -356,6 +355,7 @@ private fun PreviewReceivedPartialSenderCancelled(@PreviewParameter(Themes::clas
     PreviewSurface(darkTheme = dark) {
         PeerCardReceived(
             state = TransferPreviewFixtures.receivedPartialSenderCancelled,
+            openAction = TransferPreviewFixtures.folderActions.card,
             device = TransferPreviewFixtures.device,
             callbacks = previewCallbacks(),
         )
@@ -367,6 +367,7 @@ private fun PreviewReceivedPartialReceiverCancelled(@PreviewParameter(Themes::cl
     PreviewSurface(darkTheme = dark) {
         PeerCardReceived(
             state = TransferPreviewFixtures.receivedPartialReceiverCancelled,
+            openAction = null,
             device = TransferPreviewFixtures.device,
             callbacks = previewCallbacks(),
         )
@@ -378,6 +379,7 @@ private fun PreviewReceivedPartialConnectionLost(@PreviewParameter(Themes::class
     PreviewSurface(darkTheme = dark) {
         PeerCardReceived(
             state = TransferPreviewFixtures.receivedPartialConnectionLost,
+            openAction = TransferPreviewFixtures.singleActions.card,
             device = TransferPreviewFixtures.device,
             callbacks = previewCallbacks(),
         )

@@ -21,14 +21,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
+import com.tubetoast.tether.presentation.transfer.OpenAction
 import com.tubetoast.tether.presentation.transfer.OpenFailure
 import com.tubetoast.tether.presentation.transfer.PerFileRow
+import com.tubetoast.tether.presentation.transfer.ReceiptActions
 import com.tubetoast.tether.presentation.transfer.TransferDetailsComponent
 import com.tubetoast.tether.presentation.transfer.aggregateStripCopy
 import com.tubetoast.tether.presentation.transfer.detailsSubtitleCopy
 import com.tubetoast.tether.presentation.transfer.isInbound
 import com.tubetoast.tether.presentation.transfer.perFileList
-import com.tubetoast.tether.transfer.OpenTarget
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.ui.designsystem.BackChevronButton
@@ -47,6 +48,7 @@ fun TransferDetailsScreen(component: TransferDetailsComponent) {
     val cardState by component.state.subscribeAsState()
     TransferDetailsContent(
         state = cardState.transfer,
+        actions = cardState.actions,
         openFailure = cardState.openFailure,
         onOpenFile = component::onOpenFile,
         peerName = component.peerName,
@@ -67,8 +69,9 @@ private fun TransferDetailsContent(
     onCancelFile: (String) -> Unit,
     onRetryFile: (String) -> Unit,
     onRetryAll: () -> Unit,
-    onOpenFile: (PerFileStatus.Done, OpenTarget) -> Unit,
+    onOpenFile: (PerFileStatus.Done, OpenAction) -> Unit,
     modifier: Modifier = Modifier,
+    actions: ReceiptActions = ReceiptActions(),
     openFailure: OpenFailure? = null,
 ) {
     val colors = TetherTheme.colors
@@ -142,6 +145,7 @@ private fun TransferDetailsContent(
                     isSenderSide = isSenderSide,
                     onCancelFile = onCancelFile,
                     onRetryFile = onRetryFile,
+                    openActions = (fileStatus as? PerFileStatus.Done)?.let { actions.rows[it] }.orEmpty(),
                     onOpenFile = onOpenFile,
                     openHint = openFailure?.takeIf { it.file == fileStatus }?.hint,
                     identityColor = TetherTheme.colors.peerIdentity,
@@ -293,6 +297,7 @@ private fun PreviewReceived(@PreviewParameter(Themes::class) dark: Boolean) =
     PreviewSurface(darkTheme = dark) {
         TransferDetailsContent(
             state = TransferPreviewFixtures.receivedMixed,
+            actions = TransferPreviewFixtures.mixedActions,
             peerName = TransferPreviewFixtures.device.name,
             openFailure = OpenFailure(
                 "Couldn't open the file.\nFiles → On My iPhone → Tether",

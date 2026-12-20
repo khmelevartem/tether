@@ -120,6 +120,7 @@ internal fun PeerCardContent(
             modifier = modifier,
         )
         is PeerTransferState.Received -> PeerCardReceived(
+            openAction = state.actions.card,
             openHint = state.openFailure?.takeIf { it.file == null }?.hint,
             state = transfer,
             device = state.device,

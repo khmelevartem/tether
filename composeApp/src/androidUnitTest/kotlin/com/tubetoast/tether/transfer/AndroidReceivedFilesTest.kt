@@ -38,6 +38,8 @@ class AndroidReceivedFilesTest {
         val intent = Shadows.shadowOf(app).nextStartedActivity
         assertEquals(DocumentsContract.Document.MIME_TYPE_DIR, intent.type)
         assertEquals(folder, intent.dataString)
+        assertTrue(intent.flags and Intent.FLAG_ACTIVITY_NEW_DOCUMENT != 0)
+        assertTrue(intent.flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK != 0)
         assertEquals("Couldn't open the file.\nFiles → Downloads → Tether", files.open(OpenTarget.File("/private")))
     }
 }
