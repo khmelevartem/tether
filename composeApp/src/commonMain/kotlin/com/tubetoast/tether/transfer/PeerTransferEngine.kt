@@ -3,13 +3,17 @@ import com.tubetoast.tether.preferences.PeerPreferencesStore
 import com.tubetoast.tether.protocol.PeerIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.time.Duration
 
 /**
@@ -31,6 +35,8 @@ class PeerTransferEngine(
     private val _state = MutableStateFlow<PeerTransferState>(PeerTransferState.Idle)
     val state: StateFlow<PeerTransferState> = _state.asStateFlow()
 
+    // A cancelled batch still owes its end frame before this peer can begin another.
+    private val outboundLock = Mutex()
     private var activeJob: Job? = null
     private var currentSender: BatchSender? = null
     private val originalSources = MutableStateFlow<List<FileSource>>(emptyList())
@@ -155,17 +161,24 @@ class PeerTransferEngine(
         }
     }
 
-    private suspend fun launchBatchIn(sources: List<FileSource>) {
+    private suspend fun launchBatchIn(sources: List<FileSource>) = outboundLock.withLock {
+        val owner = currentCoroutineContext().job
         val sender = batchSenderFactory()
         currentSender = sender
         try {
             sender.run(sources, { source -> source.name in cancelledFileNames.value }) { progress ->
-                _state.update { mapProgress(progress) }
+                _state.update { current -> if (owner.isActive) mapProgress(progress) else current }
             }
         } finally {
             currentSender = null
             _state.update { current ->
-                if (current is PeerTransferState.ActiveOutbound) cancelledFromActive(current) else current
+                if (owner.isActive &&
+                    current is PeerTransferState.ActiveOutbound
+                ) {
+                    cancelledFromActive(current)
+                } else {
+                    current
+                }
             }
         }
     }

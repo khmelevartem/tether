@@ -55,7 +55,7 @@ abstract class AppContainer {
     open val discoveredDevicesStore: DiscoveredDevicesStore by lazy { DiscoveredDevicesStore() }
     open val nameRepublisher: DeviceNameRepublisher by lazy { DeviceNameRepublisher(nameStore, mdnsDiscovery) }
     open val transferActivityTracker: TransferActivityTracker by lazy { DefaultTransferActivityTracker(appScope) }
-    open val fileClient: FileClient by lazy { FileClient.default() }
+    open val fileClient: FileClient by lazy { FileClient.default(deviceIdentityStore.fingerprint()) }
     open val trustedDeviceStore: TrustedDeviceStore by lazy { DefaultTrustedDeviceStore(trustedDataStore) }
     open val peerPreferencesStore: PeerPreferencesStore by lazy { DefaultPeerPreferencesStore(dataStore) }
     abstract val fileTransferPreferences: FileTransferPreferences
@@ -81,6 +81,8 @@ abstract class AppContainer {
     open val batchSenderFactory: (PeerIdentity) -> BatchSender by lazy {
         { peer ->
             BatchSender(
+                begin = { files, bytes -> peerFileSender.begin(peer, files, bytes) },
+                end = { sent, cancelled -> peerFileSender.end(peer, sent, cancelled) },
                 sendOne = { source, onProgress -> peerFileSender.send(peer, source, onProgress) },
                 connectionMonitor = connectionMonitor,
                 tracker = transferActivityTracker,

@@ -10,7 +10,10 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.timeout
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
@@ -46,9 +49,11 @@ open class FileClient(
     private val client: HttpClient,
     private val noProgressTimeout: Duration = DEFAULT_NO_PROGRESS_TIMEOUT,
     private val healthTimeout: Duration = DEFAULT_HEALTH_TIMEOUT,
+    private val senderFingerprint: String? = null,
 ) : Closeable {
     companion object {
-        fun default(): FileClient = FileClient(
+        fun default(senderFingerprint: String? = null): FileClient = FileClient(
+            senderFingerprint = senderFingerprint,
             client = HttpClient(CIO) {
                 install(ContentNegotiation) { json() }
                 install(HttpTimeout) {
@@ -82,6 +87,42 @@ open class FileClient(
         ok
     } catch (e: Exception) {
         log.warn { "health probe failed → ${device.host}:${device.port} — ${e.message}" }
+        false
+    }
+
+    suspend fun beginTransfer(device: Device, totalFiles: Int, totalBytes: Long?): Boolean =
+        sendFrame(device, "transfer-begin") {
+            parameter("totalFiles", totalFiles)
+            if (totalBytes != null) parameter("totalBytes", totalBytes)
+        }
+
+    suspend fun endTransfer(device: Device, sentFiles: Int, cancelled: Boolean): Boolean =
+        sendFrame(device, "transfer-end") {
+            parameter("sentFiles", sentFiles)
+            parameter("cancelled", cancelled)
+        }
+
+    private suspend fun sendFrame(
+        device: Device,
+        path: String,
+        parameters: HttpRequestBuilder.() -> Unit,
+    ): Boolean = try {
+        val response = client.post("${device.baseUrl()}/$path") {
+            timeout { requestTimeoutMillis = healthTimeout.inWholeMilliseconds }
+            header(FINGERPRINT_HEADER, requireNotNull(senderFingerprint))
+            parameters()
+        }
+        if (response.status.isSuccess()) {
+            log.info { "$path sent → ${device.host}:${device.port}" }
+            true
+        } else {
+            log.warn { "$path rejected → ${device.host}:${device.port} — ${response.status}" }
+            false
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log.warn { "$path failed → ${device.host}:${device.port} — ${e.message}" }
         false
     }
 
@@ -155,6 +196,7 @@ open class FileClient(
         totalBytes: Long?,
     ): SendResult = try {
         val response = client.post("${device.baseUrl()}/upload") {
+            senderFingerprint?.let { header(FINGERPRINT_HEADER, it) }
             url.encodedParameters.append("name", fileName.encodeURLQueryComponent(encodeFull = true))
             setBody(channel.asOctetStreamContent(totalBytes))
         }

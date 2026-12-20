@@ -16,14 +16,25 @@ class PeerFileSender(
     private val fileClient: FileClient,
     private val discoveredDevicesStore: DiscoveredDevicesStore,
 ) {
+    private fun resolve(peer: PeerIdentity) = discoveredDevicesStore.devices.value
+        .firstOrNull { it.toPeerIdentity() == peer }
+
+    suspend fun begin(peer: PeerIdentity, totalFiles: Int, totalBytes: Long?): Boolean {
+        val device = resolve(peer) ?: return false
+        return fileClient.beginTransfer(device, totalFiles, totalBytes)
+    }
+
+    suspend fun end(peer: PeerIdentity, sentFiles: Int, cancelled: Boolean) {
+        val device = resolve(peer) ?: return
+        fileClient.endTransfer(device, sentFiles, cancelled)
+    }
+
     suspend fun send(
         peer: PeerIdentity,
         source: FileSource,
         onProgress: (bytesTransferred: Long, totalBytes: Long?) -> Unit,
     ) {
-        val device = discoveredDevicesStore.devices.value
-            .firstOrNull { it.toPeerIdentity() == peer }
-            ?: throw PeerUnreachableException()
+        val device = resolve(peer) ?: throw PeerUnreachableException()
         try {
             when (
                 val result = fileClient.send(

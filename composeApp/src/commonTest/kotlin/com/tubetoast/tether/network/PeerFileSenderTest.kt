@@ -2,13 +2,18 @@ package com.tubetoast.tether.network
 
 import com.tubetoast.tether.discovery.DiscoveredDevicesStore
 import com.tubetoast.tether.protocol.Device
+import com.tubetoast.tether.transfer.BatchProgress
+import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.FakeFileSource
+import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.PeerUnreachableException
 import com.tubetoast.tether.transfer.toPeerIdentity
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.HttpRequestData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
@@ -25,6 +30,51 @@ import kotlin.test.assertTrue
 
 class PeerFileSenderTest {
     private val device = Device(name = "test-peer", host = "127.0.0.1", port = 9090, fingerprint = "fp-test")
+
+    @Test
+    fun `a partial transfer carries local fingerprint on each request and ends before completion`() = runTest {
+        val store = DiscoveredDevicesStore().also { it.upsert(device) }
+        val fingerprint = "ab".repeat(32)
+        val requests = mutableListOf<HttpRequestData>()
+        val http = HttpClient(MockEngine) {
+            install(ContentNegotiation) { json() }
+            install(HttpTimeout)
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    requests += request
+                    (request.body as? OutgoingContent.ReadChannelContent)?.readFrom()?.let { channel ->
+                        val buffer = ByteArray(8)
+                        while (!channel.isClosedForRead) channel.readAvailable(buffer)
+                    }
+                    respond("""{"savedPath":"/s"}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+        }
+        val sender = PeerFileSender(FileClient(http, senderFingerprint = fingerprint), store)
+        val peer = device.toPeerIdentity()
+        val batch = BatchSender(
+            sendOne = { source, progress -> sender.send(peer, source, progress) },
+            begin = { files, bytes -> sender.begin(peer, files, bytes) },
+            end = { sent, cancelled -> sender.end(peer, sent, cancelled) },
+            connectionMonitor = NoOpConnectionMonitor,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val files = listOf(FakeFileSource("a", 4L), FakeFileSource("b", 6L), FakeFileSource("c", 2L))
+        batch.run(files, { it.name == "b" }) {
+            if (it is BatchProgress.Completed) assertEquals("/transfer-end", requests.last().url.encodedPath)
+        }
+        http.close()
+        assertEquals(
+            listOf("/transfer-begin", "/upload", "/upload", "/transfer-end"),
+            requests.map { it.url.encodedPath },
+        )
+        requests.forEach { assertEquals(fingerprint, it.headers["X-Tether-Fingerprint"]) }
+        assertEquals("3", requests.first().url.parameters["totalFiles"])
+        assertEquals("12", requests.first().url.parameters["totalBytes"])
+        assertEquals("2", requests.last().url.parameters["sentFiles"])
+        assertEquals("false", requests.last().url.parameters["cancelled"])
+    }
 
     private fun TestScope.clientWith(status: HttpStatusCode, body: String): FileClient =
         FileClient(
