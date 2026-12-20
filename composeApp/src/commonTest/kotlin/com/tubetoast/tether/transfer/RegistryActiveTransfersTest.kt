@@ -27,6 +27,7 @@ class RegistryActiveTransfersTest {
         engineFactory = { peer, engineScope ->
             PeerTransferEngine(
                 peer = peer,
+                inboundUpdates = InboundUpdates(),
                 batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannelFor(peer)),
                 scope = engineScope,
                 peerPreferencesStore = FakePeerPreferencesStore(),

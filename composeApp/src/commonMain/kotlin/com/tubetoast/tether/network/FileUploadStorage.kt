@@ -11,26 +11,26 @@ internal class FileUploadStorage(
     override fun resolveDestination(relativePath: String): UploadHandle {
         val leafName = relativePath.substringAfterLast('/')
         val parentPath = if (relativePath.contains('/')) {
-            "$root/${relativePath.substringBeforeLast('/')}"
+            root.directoryPrefix() + relativePath.substringBeforeLast('/')
         } else {
             root
         }
-        val created = mkdirsTracked(parentPath, backend::pathExists, backend::mkdirIfAbsent)
+        val created = mkdirsTracked(parentPath, root, backend::pathExists, backend::mkdirIfAbsent)
         try {
             val parentReal = backend.realpath(parentPath)
                 ?: throw Exception("destination escapes downloads root: realpath failed for $parentPath")
             val rootReal = backend.rootRealPath
-            if (parentReal != rootReal && !parentReal.startsWith("$rootReal/")) {
+            if (!parentReal.directoryPrefix().startsWith(rootReal.directoryPrefix())) {
                 throw Exception("destination escapes downloads root: $parentReal")
             }
             val leaf = reserveDeduplicatedFile(
                 parentPath = parentReal,
                 leafName = leafName,
                 pathExists = backend::pathExists,
-                joinPath = { parent, name -> "$parent/$name" },
+                joinPath = { parent, name -> parent.directoryPrefix() + name },
                 atomicCreate = backend::atomicCreateFile,
             )
-            return UploadHandle(destination = "$parentReal/$leaf", createdDirs = created)
+            return UploadHandle(destination = parentReal.directoryPrefix() + leaf, createdDirs = created)
         } catch (e: Throwable) {
             created.forEach { backend.deleteDirectoryIfEmpty(it) }
             throw e
@@ -46,18 +46,20 @@ internal class FileUploadStorage(
     }
 }
 
+private fun String.directoryPrefix(): String = trimEnd('/') + "/"
+
 internal fun mkdirsTracked(
     dir: String,
+    root: String,
     exists: (String) -> Boolean,
     mkdir: (String) -> Boolean,
 ): List<String> {
-    if (exists(dir)) return emptyList()
+    val boundary = root.trimEnd('/')
     val segments = mutableListOf<String>()
-    var cur: String? = dir
-    while (cur != null && cur.isNotEmpty() && cur != "/" && !exists(cur)) {
+    var cur = dir
+    while (cur.isNotEmpty() && cur.trimEnd('/') != boundary && !exists(cur)) {
         segments += cur
-        val parent = cur.substringBeforeLast('/', missingDelimiterValue = "")
-        cur = if (parent.isEmpty() || parent == cur) null else parent
+        cur = cur.substringBeforeLast('/', missingDelimiterValue = "")
     }
     for (path in segments.asReversed()) {
         mkdir(path)

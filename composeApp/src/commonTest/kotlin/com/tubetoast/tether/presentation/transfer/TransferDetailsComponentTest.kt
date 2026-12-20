@@ -13,6 +13,7 @@ import com.tubetoast.tether.transfer.FailureReason
 import com.tubetoast.tether.transfer.FakeFilePicker
 import com.tubetoast.tether.transfer.FakeFileSource
 import com.tubetoast.tether.transfer.FileSource
+import com.tubetoast.tether.transfer.InboundUpdates
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PendingFilesRepository
@@ -62,6 +63,7 @@ class TransferDetailsComponentTest {
         val context = DefaultComponentContext(lifecycle)
         val engine = PeerTransferEngine(
             peer = peer.id,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = fakeBatchSender(sendOneOverride = sendOneOverride, pauseChannel = pauseChannel),
             scope = scope,
             peerPreferencesStore = FakePeerPreferencesStore(),

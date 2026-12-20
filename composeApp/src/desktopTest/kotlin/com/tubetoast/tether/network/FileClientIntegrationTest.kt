@@ -34,6 +34,8 @@ class FileClientIntegrationTest {
         tempStore = TempDataStore()
         server = FileServer(
             configuredPort = 0,
+            registry = null,
+            destinations = null,
             uploadStorage = FileUploadStorage(
                 root = tmpDir.absolutePath,
                 backend = JvmUploadStorageBackend(tmpDir.absolutePath),

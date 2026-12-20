@@ -52,6 +52,7 @@ class RootComponentMainThreadTest {
             pendingFilesRepository = PendingFilesRepository(),
             peerConflictRelay = PeerConflictRelay(),
             filePicker = FakeFilePicker(result = emptyList()),
+            saveLocationPicker = null,
             receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = FakeFileTransferPreferences(),
             nameStore = DeviceNameStore(EphemeralDeviceNamePersistence()),

@@ -468,6 +468,7 @@ class RootComponentTest {
                     fileTransferComponentFactory = { ftCtx ->
                         FileTransferSettingsComponent(
                             componentContext = ftCtx,
+                            saveLocationPicker = null,
                             preferences = FakeFileTransferPreferences(),
                         )
                     },

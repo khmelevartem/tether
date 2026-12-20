@@ -46,6 +46,7 @@ sealed interface PeerTransferState {
         val totalBytes: Long?,
         val bytesPerSec: Long?,
         val perFile: List<PerFileStatus>,
+        val saveLocation: String? = null,
     ) : PeerTransferState
 
     data class Reconnecting(

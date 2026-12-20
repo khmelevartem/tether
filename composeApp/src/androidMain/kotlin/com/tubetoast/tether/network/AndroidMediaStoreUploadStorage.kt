@@ -44,22 +44,8 @@ internal class AndroidMediaStoreUploadStorage(
         )
     }
 
-    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long {
-        val uri = Uri.parse(handle.destination)
-        val stream = openOutput(uri)
-            ?: error("MediaStore: failed to open OutputStream for $uri")
-        var bytesWritten = 0L
-        withContext(Dispatchers.IO) {
-            stream.use { output ->
-                streamUploadBody(body, onProgress) { buffer, length ->
-                    output.write(buffer, 0, length)
-                    bytesWritten += length
-                }
-            }
-        }
-        log.info { "wrote $bytesWritten bytes → $uri (pending)" }
-        return bytesWritten
-    }
+    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long =
+        writeContentUri(body, handle, onProgress, openOutput)
 
     override fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit) {
         val uri = Uri.parse(handle.destination)
@@ -72,5 +58,17 @@ internal class AndroidMediaStoreUploadStorage(
         val uri = Uri.parse(handle.destination)
         contentResolver.delete(uri, null, null)
         log.error { "aborted upload, deleted MediaStore row $uri" }
+    }
+}
+
+internal suspend fun writeContentUri(
+    body: ByteReadChannel,
+    handle: UploadHandle,
+    onProgress: OnWrite,
+    openOutput: (Uri) -> java.io.OutputStream?,
+): Long = withContext(Dispatchers.IO) {
+    val stream = openOutput(Uri.parse(handle.destination)) ?: error("Cannot open upload destination")
+    stream.use { output ->
+        streamUploadBody(body, onProgress) { buffer, length -> output.write(buffer, 0, length) }
     }
 }

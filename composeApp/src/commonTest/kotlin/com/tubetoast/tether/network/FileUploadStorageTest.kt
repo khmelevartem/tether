@@ -63,6 +63,38 @@ class FileUploadStorageTest {
     }
 
     @Test
+    fun resolveDestination_handles_volume_roots_without_duplicate_separators() {
+        for (root in listOf("E:/", "/")) {
+            val nested = "${root}album"
+            val backend = FakeBackend(
+                rootRealPath = root,
+                realpathMap = mapOf(root to root, nested to nested),
+            )
+            val storage = FileUploadStorage(root, backend)
+
+            for (file in listOf("file.txt", "album/photo.jpg")) {
+                assertEquals(root + file, storage.resolveDestination(file).destination)
+                assertTrue(backend.pathExists(root + file))
+            }
+            assertEquals(listOf(nested), backend.createdDirs)
+        }
+    }
+
+    @Test
+    fun resolveDestination_rejects_another_drive_or_a_sibling_with_the_same_prefix() {
+        for ((root, outside) in listOf("E:/" to "D:/album", "E:/Inbox/" to "E:/Inbox-other/album")) {
+            val backend = FakeBackend(
+                rootRealPath = root,
+                realpathMap = mapOf("${root}album" to outside),
+            )
+            val storage = FileUploadStorage(root, backend)
+
+            val error = assertFailsWith<Exception> { storage.resolveDestination("album/photo.jpg") }
+            assertEquals("destination escapes downloads root: $outside", error.message)
+        }
+    }
+
+    @Test
     fun resolveDestination_retries_dedup_when_atomicCreate_returns_false() {
         val atomicResults = ArrayDeque(listOf(false, false, true))
         val backend = FakeBackend(

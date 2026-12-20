@@ -14,6 +14,7 @@ import com.tubetoast.tether.security.DeviceKeyPair
 import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.ConnectionDrop
 import com.tubetoast.tether.transfer.ConnectionMonitor
+import com.tubetoast.tether.transfer.InboundUpdates
 import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
@@ -69,6 +70,8 @@ class CliSendTest {
         tempStore = TempDataStore()
         server = FileServer(
             configuredPort = 0,
+            registry = null,
+            destinations = null,
             uploadStorage = FileUploadStorage(
                 root = tmpDir.absolutePath,
                 backend = JvmUploadStorageBackend(tmpDir.absolutePath),
@@ -100,6 +103,7 @@ class CliSendTest {
             engineFactory = { peer, engineScope ->
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
                             sendOne = { source, onProgress ->
@@ -365,6 +369,7 @@ class CliSendTest {
             engineFactory = { peer, engineScope ->
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
                             sendOne = { _, _ -> awaitCancellation() },
@@ -431,6 +436,7 @@ class CliSendTest {
             engineFactory = { peer, engineScope ->
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
                             sendOne = { source, onProgress ->
@@ -764,6 +770,7 @@ class CliSendTest {
             engineFactory = { peer, engineScope ->
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
                             sendOne = { source, onProgress ->

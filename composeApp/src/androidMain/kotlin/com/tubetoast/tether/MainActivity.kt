@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
             },
         )
 
+        container.saveLocationPicker.attach(activityResultRegistry, this)
         val filesLauncher = activityResultRegistry.register(
             "tether.pick.files",
             ActivityResultContracts.OpenMultipleDocuments(),

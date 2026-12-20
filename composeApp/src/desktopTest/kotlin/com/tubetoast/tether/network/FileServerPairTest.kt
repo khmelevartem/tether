@@ -59,6 +59,8 @@ class FileServerPairTest {
         val dir = Files.createTempDirectory("tether-pair-test-dl").toFile().also(cleanupPaths::add)
         val server = FileServer(
             configuredPort = 0,
+            registry = null,
+            destinations = null,
             uploadStorage = FileUploadStorage(
                 root = dir.absolutePath,
                 backend = JvmUploadStorageBackend(dir.absolutePath),

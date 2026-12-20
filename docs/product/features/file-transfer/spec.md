@@ -69,6 +69,7 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 - Cancel from either side stops the transfer cleanly and leaves no partial file pretending to be complete.
 - Per-file failure inside a batch does not abort the batch — the remaining files still go.
 - Progress is shown in bytes (current file name + total batch bytes + current speed), not in file count percentage.
+- On Android and Desktop (including macOS), users can choose a save folder in Settings. Tether uses it for subsequent transfers, including after an app restart.
 - The receiver can open every fully saved file, including those received before a cancellation. A completion notification, where permitted, offers the same action as the card. If opening fails, Tether shows where to find the files.
 - Both entry points (in-app, system share sheet / "Open with") reach the same flow and the same result.
 - A user with the optional "auto-pick single online peer" toggle ON and exactly one paired peer online never sees the device-list step after Share; a banner names the chosen peer with an inline undo.
@@ -79,7 +80,7 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 
 - **Send UI entry points:** in-app system photo picker for visual media and the system file / folder picker for everything else. OS share sheet — mandatory equivalent entry point.
 - **Receive-side background.** Receive runs inside a foreground service ([permissions strategy](../system/permissions/spec.md), [android-fgs.md](../../../knowledge/android-fgs.md)). On Android 15+ the OS enforces a cumulative ~6h/day cap on the foreground-service category Tether uses; this is an OS limit, not a Tether limit. Long-running receivers may need to be restarted by the user from the persistent notification.
-- **Save location:** `Downloads/Tether/`, visible in the system Files app and the system Downloads UI without extra permissions.
+- **Default save location:** `Downloads/Tether/`, visible in the system Files app and the system Downloads UI without extra permissions.
 - **Open received files.** Use the system viewer for a file and the file manager for a folder. Show the user the folder name when the storage provider cannot open it.
 - **Permissions** (media permissions on modern Android) — owned by [permissions strategy](../system/permissions/spec.md).
 
@@ -95,13 +96,13 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 ### macOS
 
 - **Send UI entry points:** the system file open dialog (in-app) and the system share menu — both supported.
-- **Save location:** `~/Downloads/Tether/`.
+- **Default save location:** `~/Downloads/Tether/`.
 - **Open received files.** Use the default viewer for a file and Finder for a folder.
 
 ### Desktop JVM (Windows, Linux)
 
 - **Send UI entry points:** in-app system file dialog. No OS-level "Send To" / share integration in MVP — desktop users open Tether and pick. Drag-and-drop onto the window is an equally natural entry point.
-- **Save location:** `Downloads/Tether/` under the user's home folder.
+- **Default save location:** `Downloads/Tether/` under the user's home folder.
 - **Open received files.** Use the default viewer for a file and File Explorer or the desktop file manager for a folder. Tray notifications are best-effort. The card stays available without them.
 
 ## Not in this feature
@@ -122,5 +123,4 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 - **"Auto-pick single online paired peer" toggle.** Resolved in [`ux-brief.md`](ux-brief.md): default OFF; first-time inline prompt at the top of the device list when the single-peer condition is met; flipping ON triggers a confirm dialog and persists the preference in Settings.
 - **Concurrent incoming from different peers.** MVP accepts them in parallel; receiver UI stacks two cards. Whether this stays free forever or whether a "many-at-once" capability is a future Pro shape (e.g., bulk inbox triage) is open — folded into the broader [monetization](../../monetization.md) read once usage signal exists.
 - **Linux completion-notification fidelity.** Tap-to-reveal-in-file-manager is best-effort on Linux because of DE variation. Whether to ship a third-party system-tray library Post-MVP for parity, or accept the OS-fallback variance, is open.
-- **Save-folder name and structure.** `Tether/` under each platform's downloads location is the proposal. Whether to add `Tether/<peer-name>/` sub-grouping (so files from Lena's laptop don't mix with files from the work iMac) is open — useful but adds an extra layer the user must navigate. Ux-expert must decide.
 - **Receiver-side retry for partial-failure.** Sender-side retry is in scope for this feature; receiver-initiated retry is deferred. A receiver-side retry — after the user frees up space — would let the receiver itself ask the sender to re-send only the failed files. Open: protocol shape (pull from sender vs sender re-initiates), how long the failed-batch reference persists, and whether the sender must still be online. Folded into a Post-MVP look once the on-sender flow ships.

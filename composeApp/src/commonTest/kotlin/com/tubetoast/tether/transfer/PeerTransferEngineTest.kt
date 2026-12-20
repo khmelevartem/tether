@@ -3,6 +3,7 @@ import com.tubetoast.tether.preferences.FakePeerPreferencesStore
 import com.tubetoast.tether.protocol.PeerIdentity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.toList
@@ -14,6 +15,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -29,6 +31,7 @@ class PeerTransferEngineTest {
         scope: kotlinx.coroutines.CoroutineScope,
     ): PeerTransferEngine = PeerTransferEngine(
         peer = peer,
+        inboundUpdates = InboundUpdates(),
         batchSenderFactory = fakeBatchSender(sendOneOverride = sendOneOverride, pauseChannel = pauseChannel),
         scope = scope,
         peerPreferencesStore = FakePeerPreferencesStore(),
@@ -125,6 +128,7 @@ class PeerTransferEngineTest {
         val finish = CompletableDeferred<Unit>()
         val engine = PeerTransferEngine(
             peer = peer,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = {
                 BatchSender(
                     begin = { _, _ -> frames.add("begin") },
@@ -173,6 +177,7 @@ class PeerTransferEngineTest {
         var factoryInvocations = 0
         val engine = PeerTransferEngine(
             peer = peer,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = {
                 factoryInvocations++
                 fakeBatchSender()()
@@ -313,12 +318,40 @@ class PeerTransferEngineTest {
         assertEquals(1, cancelled.received)
         engine.onDismiss()
         val progress = ReceiveEvent.Progress("next", 0L, 1L)
-        kotlin.test.assertFailsWith<UploadAborted> {
+        val aborted = assertFailsWith<UploadAborted> {
             engine.receiveUpload(progress) { error("cancelled file must not start") }
         }
+        assertTrue(aborted.receiverCancelled)
         assertFalse(engine.handleInbound(ReceiveEvent.BatchCompleted(1)))
         assertTrue(engine.handleInbound(ReceiveEvent.Started(1)))
         assertEquals(1L, engine.receiveUpload(progress) { 1L })
+    }
+
+    @Test
+    fun `an end probe before or after socket failure preserves the pending file and reconnect deadline`() = runTest {
+        val probe = ReceiveEvent.BatchCompleted(0)
+        for (first in listOf(probe, ReceiveEvent.ConnectionLost)) {
+            val engine = engineInActiveInbound()
+            engine.handleInbound(ReceiveEvent.Progress("pending", 2, 4))
+            assertTrue(engine.handleInbound(first))
+            assertIs<PeerTransferState.Reconnecting>(engine.state.value)
+            advanceTimeBy(5_500)
+            val second = if (first == probe) ReceiveEvent.ConnectionLost else probe
+            assertTrue(engine.handleInbound(second))
+            advanceTimeBy(9_501)
+            val error = assertIs<PeerTransferState.Error>(engine.state.value)
+            assertEquals(TransferErrorReason.NetworkLost, error.reason)
+            assertEquals(PerFileStatus.Failed("pending", 4, FailureReason.NetworkLost), error.perFile.single())
+        }
+    }
+
+    @Test
+    fun `a clean skip without an upload closes the transfer immediately`() = runTest {
+        val engine = engineInActiveInbound()
+        assertTrue(engine.handleInbound(ReceiveEvent.BatchCompleted(0)))
+        val receipt = assertIs<PeerTransferState.Received>(engine.state.value)
+        assertEquals(PartialOutcome.FilesUnreadable(1), receipt.partialReason)
+        assertTrue(receipt.perFile.isEmpty())
     }
 
     @Test
@@ -332,7 +365,77 @@ class PeerTransferEngineTest {
         advanceTimeBy(16_000L)
         val received = assertIs<PeerTransferState.Received>(engine.state.value)
         assertEquals(PartialOutcome.SenderCancelled, received.partialReason)
-        assertEquals("/a", assertIs<PerFileStatus.Done>(received.perFile.single()).savedPath)
+        assertEquals("/a", assertIs<PerFileStatus.Done>(received.perFile.first()).savedPath)
+        assertEquals(PerFileStatus.Failed("b", null, FailureReason.TransferCancelled), received.perFile.last())
+    }
+
+    @Test
+    fun `timeout aborts a stalled writer and ignores all late callbacks in the replacement transfer`() = runTest {
+        val engine = engineInActiveInbound()
+        val progress = ReceiveEvent.Progress("late", 1, 4)
+        val attempt = CompletableDeferred<PeerTransferEngine.UploadAttempt>()
+        val upload = backgroundScope.launch {
+            engine.receiveUpload(progress) {
+                attempt.complete(it)
+                awaitCancellation()
+            }
+        }
+        val stale = attempt.await()
+        advanceTimeBy(75_001L)
+        assertTrue(upload.isCancelled)
+        assertEquals(TransferErrorReason.NetworkLost, assertIs<PeerTransferState.Error>(engine.state.value).reason)
+        val late = assertFailsWith<UploadAborted> { engine.receiveUpload(progress) { error("expired") } }
+        assertFalse(late.receiverCancelled)
+        assertTrue(engine.handleInbound(ReceiveEvent.Started(1)))
+        val replacement = engine.state.value
+        assertFailsWith<UploadAborted> { stale.progress(progress) }
+        assertFailsWith<UploadAborted> {
+            stale.commit(ReceiveEvent.FileCompleted("late", "/late", 4)) { error("stale commit") }
+        }
+        stale.failed(ReceiveEvent.Failed("late", FailureReason.ReceiverWriteFailed(500)))
+        assertEquals(replacement, engine.state.value)
+    }
+
+    @Test
+    fun `receiver cancel preserves only the known interrupted file through a delayed storage lookup`() = runTest {
+        val engine = buildEngine(scope = backgroundScope)
+        engine.handleInbound(ReceiveEvent.Started(3, saveLocation = "/old"))
+        val attempt = CompletableDeferred<PeerTransferEngine.UploadAttempt>()
+        val upload = backgroundScope.launch {
+            engine.receiveUpload(ReceiveEvent.Progress("late", 0, 4)) {
+                attempt.complete(it)
+                awaitCancellation()
+            }
+        }
+        val stale = attempt.await()
+        assertEquals("/old", stale.saveLocation)
+        engine.onCancel()
+        val cancelled = assertIs<PeerTransferState.Received>(engine.state.value)
+        assertEquals(PerFileStatus.Failed("late", 4, FailureReason.TransferCancelled), cancelled.perFile.single())
+        assertEquals(0, cancelled.received)
+        assertFalse(engine.handleInbound(ReceiveEvent.BatchCompleted(0)))
+        assertEquals(cancelled, engine.state.value)
+        upload.join()
+        assertTrue(upload.isCancelled)
+        engine.handleInbound(ReceiveEvent.Started(1, saveLocation = "/new"))
+        stale.failed(ReceiveEvent.ConnectionLost)
+        assertFailsWith<UploadAborted> {
+            stale.commit(ReceiveEvent.FileCompleted("late", "/late", 4)) { error("stale commit") }
+        }
+        val active = assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
+        assertTrue(active.perFile.isEmpty())
+        assertEquals("/new", active.saveLocation)
+    }
+
+    @Test
+    fun `an unacknowledged committed file remains on the receipt after repeated end frames`() = runTest {
+        val engine = engineInActiveInbound()
+        engine.handleInbound(ReceiveEvent.FileCompleted("ok", "/ok", 4))
+        repeat(2) { assertTrue(engine.handleInbound(ReceiveEvent.BatchCompleted(0))) }
+        val receipt = assertIs<PeerTransferState.Received>(engine.state.value)
+        assertEquals(1, receipt.received)
+        assertEquals("/ok", assertIs<PerFileStatus.Done>(receipt.perFile.single()).savedPath)
+        assertEquals(PartialOutcome.ConnectionLost, receipt.partialReason)
     }
 
     @Test
@@ -359,24 +462,27 @@ class PeerTransferEngineTest {
     @Test
     fun `suspension waits for foreground before timing out and aborts an unfinished write`() = runTest {
         val engine = engineInActiveInbound()
-        val upload = backgroundScope.launch {
+        val upload = backgroundScope.async {
             engine.receiveUpload(ReceiveEvent.Progress("a", 3, 5)) { awaitCancellation() }
         }
         runCurrent()
         engine.receiverBackgrounded()
         engine.handleInbound(ReceiveEvent.ConnectionLost)
+        engine.handleInbound(ReceiveEvent.BatchCompleted(0))
         advanceTimeBy(90_000)
         assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
         engine.receiverForegrounded()
         assertEquals(15, assertIs<PeerTransferState.Reconnecting>(engine.state.value).remainingSeconds)
         advanceTimeBy(5_500)
         engine.handleInbound(ReceiveEvent.ConnectionLost)
+        engine.handleInbound(ReceiveEvent.BatchCompleted(0))
         assertEquals(10, assertIs<PeerTransferState.Reconnecting>(engine.state.value).remainingSeconds)
         advanceTimeBy(9_501)
         val state = assertIs<PeerTransferState.Error>(engine.state.value)
         assertEquals(TransferErrorReason.ReceiverSuspended, state.reason)
         assertEquals(FailureReason.ReceiverSuspended, assertIs<PerFileStatus.Failed>(state.perFile.single()).reason)
-        assertTrue(upload.isCancelled)
+        val aborted = assertFailsWith<UploadAborted> { upload.await() }
+        assertFalse(aborted.receiverCancelled)
         engine.handleInbound(ReceiveEvent.BatchCompleted(1))
         assertEquals(state, engine.state.value)
         engine.onDismiss()
@@ -556,6 +662,34 @@ class PeerTransferEngineTest {
     }
 
     @Test
+    fun `an unconfirmed end never makes a committed file eligible for another upload`() = runTest {
+        var uploads = 0
+        val engine = PeerTransferEngine(
+            peer = peer,
+            inboundUpdates = InboundUpdates(),
+            scope = backgroundScope,
+            peerPreferencesStore = FakePeerPreferencesStore(),
+            batchSenderFactory = {
+                BatchSender(
+                    sendOne = { _, _ -> uploads++ },
+                    end = { _, _ -> throw PeerUnreachableException() },
+                    connectionMonitor = FakeConnectionMonitor(),
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                )
+            },
+        )
+        engine.startOutbound(listOf(FakeFileSource("confirmed", 1)))
+        runCurrent()
+        val failure = assertIs<PeerTransferState.Error>(engine.state.value)
+        assertEquals(1, failure.sent)
+        engine.onRetryOutbound()
+        engine.onRetryFile("confirmed")
+        runCurrent()
+        assertEquals(1, uploads)
+        assertEquals(failure, engine.state.value)
+    }
+
+    @Test
     fun `onRetryFile resends only the named file`() = runTest {
         val sendCalls = mutableMapOf("a.txt" to 0, "b.txt" to 0, "c.txt" to 0)
         val engine = buildEngine(
@@ -647,6 +781,7 @@ class PeerTransferEngineTest {
         var factoryInvocations = 0
         val engine = PeerTransferEngine(
             peer = peer,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = {
                 factoryInvocations++
                 fakeBatchSender()()

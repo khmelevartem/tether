@@ -1,6 +1,6 @@
 package com.tubetoast.tether.di
 
-import android.os.Environment
+import android.net.Uri
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -10,6 +10,7 @@ import com.tubetoast.tether.discovery.DiscoveredDevicesStore
 import com.tubetoast.tether.discovery.MdnsDiscovery
 import com.tubetoast.tether.network.AndroidMediaStoreUploadStorage
 import com.tubetoast.tether.network.AndroidTransferLockHolder
+import com.tubetoast.tether.network.AndroidTreeUploadStorage
 import com.tubetoast.tether.network.UploadStorage
 import com.tubetoast.tether.preferences.DefaultFileTransferPreferences
 import com.tubetoast.tether.preferences.FileTransferPreferences
@@ -17,6 +18,7 @@ import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.transfer.AndroidFilePicker
 import com.tubetoast.tether.transfer.AndroidPickerCoordinator
 import com.tubetoast.tether.transfer.AndroidReceivedFiles
+import com.tubetoast.tether.transfer.AndroidSaveLocationPicker
 import com.tubetoast.tether.transfer.DefaultTransferActivityTracker
 import com.tubetoast.tether.transfer.FilePicker
 import com.tubetoast.tether.transfer.ReceivedFiles
@@ -56,7 +58,7 @@ class AndroidAppContainer(
     }
     override val fileTransferPreferences: FileTransferPreferences = DefaultFileTransferPreferences(
         dataStore = dataStore,
-        defaultSaveLocation = application.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath ?: "",
+        defaultSaveLocation = "Downloads/Tether/",
         saveLocationWritable = true,
     )
     override val ownDeviceType: DeviceType = DeviceType.Android
@@ -64,6 +66,16 @@ class AndroidAppContainer(
     internal override val uploadStorage: UploadStorage by lazy {
         AndroidMediaStoreUploadStorage(application.contentResolver)
     }
+
+    private val treeLock = Any()
+
+    internal override fun storageForLocation(path: String): UploadStorage = if (path.startsWith("content://")) {
+        AndroidTreeUploadStorage(application.contentResolver, Uri.parse(path), treeLock)
+    } else {
+        uploadStorage
+    }
+
+    override val saveLocationPicker = AndroidSaveLocationPicker(application.contentResolver)
 
     val pickerCoordinator: AndroidPickerCoordinator = AndroidPickerCoordinator()
 

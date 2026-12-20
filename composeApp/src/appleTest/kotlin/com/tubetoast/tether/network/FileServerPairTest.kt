@@ -49,6 +49,7 @@ class FileServerPairTest {
         val dir = newTempDir()
         server = FileServer(
             configuredPort = 0,
+            registry = null,
             uploadStorage = FileUploadStorage(
                 root = dir,
                 backend = AppleUploadStorageBackend(dir),
@@ -107,6 +108,7 @@ class FileServerPairTest {
         val failDir = newTempDir()
         val failServer = FileServer(
             configuredPort = 0,
+            registry = null,
             uploadStorage = FileUploadStorage(
                 root = failDir,
                 backend = AppleUploadStorageBackend(failDir),

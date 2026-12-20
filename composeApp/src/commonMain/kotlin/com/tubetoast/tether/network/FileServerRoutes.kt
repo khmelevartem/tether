@@ -2,6 +2,7 @@ package com.tubetoast.tether.network
 
 import com.tubetoast.tether.discovery.DiscoveredDevicesStore
 import com.tubetoast.tether.identity.DeviceIdentityStore
+import com.tubetoast.tether.preferences.FileTransferPreferences
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PairRequest
 import com.tubetoast.tether.protocol.PairResponse
@@ -11,6 +12,7 @@ import com.tubetoast.tether.security.TrustedDeviceStore
 import com.tubetoast.tether.security.deviceIdFromPublicKey
 import com.tubetoast.tether.transfer.FailureReason
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
+import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.ReceiveEvent
 import com.tubetoast.tether.transfer.TransferActivityTracker
@@ -31,8 +33,9 @@ import io.ktor.server.routing.routing
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.debug
 import ru.pocketbyte.kydra.log.error
@@ -87,14 +90,24 @@ internal interface UploadStorage {
     fun abort(handle: UploadHandle)
 }
 
+internal class UploadDestinations(
+    private val preferences: FileTransferPreferences,
+    private val storageForLocation: (String) -> UploadStorage,
+) {
+    suspend fun currentLocation(): String = preferences.observeSaveLocation().first()
+
+    suspend fun storageFor(location: String?): UploadStorage = storageForLocation(location ?: currentLocation())
+}
+
 internal fun Application.installFileServerRoutes(
-    storage: UploadStorage,
+    defaultStorage: UploadStorage,
     trustedDeviceStore: TrustedDeviceStore,
     serverPublicKey: ByteArray,
     tracker: TransferActivityTracker = NoOpTransferActivityTracker,
     deviceIdentityStore: DeviceIdentityStore? = null,
     discoveredDevicesStore: DiscoveredDevicesStore? = null,
-    registry: PeerTransferEngineRegistry? = null,
+    registry: PeerTransferEngineRegistry?,
+    destinations: UploadDestinations?,
 ) {
     install(ContentNegotiation) { json() }
     routing {
@@ -165,7 +178,12 @@ internal fun Application.installFileServerRoutes(
             val receiver = registry?.existingEngine(peer) ?: discoveredDevicesStore?.nameFor(fingerprint)?.let {
                 registry?.engineFor(peer)
             }
-            receiver?.handleInbound(ReceiveEvent.Started(files, bytes))
+            val begin = ReceiveEvent.Started(files, bytes, destinations?.currentLocation())
+            if (receiver?.handleInbound(begin) == false) {
+                log.warn { "Rejected transfer-begin for busy peer $fingerprint" }
+                call.respond(HttpStatusCode.Conflict, mapOf("error" to "peer_busy"))
+                return@post
+            }
             log.info { "transfer-begin from $fingerprint — $files files, $bytes bytes" }
             call.respond(HttpStatusCode.OK)
         }
@@ -210,28 +228,28 @@ internal fun Application.installFileServerRoutes(
             }
             val receiver = fingerprint?.let { registry?.existingEngine(PeerIdentity(it)) }
             val expected = call.request.contentLength()
-            var uploadComplete = false
-            var lost = false
-            var handle: UploadHandle? = null
-            try {
-                val resolved = storage.resolveDestination(relativePath)
-                handle = resolved
-                tracker.withActiveTransfer {
-                    val body = call.receiveChannel()
-                    val started = TimeSource.Monotonic.markNow()
-                    var lastReport = 0L
 
-                    suspend fun write(): Long {
+            suspend fun upload(attempt: PeerTransferEngine.UploadAttempt?): String {
+                var committed = false
+                var lost = false
+                var abort: (() -> Unit)? = null
+                try {
+                    val storage = destinations?.storageFor(attempt?.saveLocation) ?: defaultStorage
+                    currentCoroutineContext().ensureActive()
+                    val resolved = storage.resolveDestination(relativePath)
+                    abort = { storage.abort(resolved) }
+                    currentCoroutineContext().ensureActive()
+                    tracker.withActiveTransfer {
+                        val body = call.receiveChannel()
+                        val started = TimeSource.Monotonic.markNow()
+                        var lastReport = 0L
                         val bytesWritten = try {
                             storage.writeBody(body, resolved) { bytes ->
-                                if (receiver != null) {
-                                    val elapsed = started.elapsedNow().inWholeMilliseconds
-                                    if (elapsed - lastReport >= 100) {
-                                        lastReport = elapsed
-                                        val rate = (bytes * 1000.0 / elapsed).toLong()
-                                        val progress = ReceiveEvent.Progress(relativePath, bytes, expected, rate)
-                                        receiver.handleInbound(progress)
-                                    }
+                                val elapsed = started.elapsedNow().inWholeMilliseconds
+                                if (attempt != null && elapsed - lastReport >= 100) {
+                                    lastReport = elapsed
+                                    val rate = (bytes * 1000.0 / elapsed).toLong()
+                                    attempt.progress(ReceiveEvent.Progress(relativePath, bytes, expected, rate))
                                 }
                             }
                         } catch (e: Exception) {
@@ -242,9 +260,9 @@ internal fun Application.installFileServerRoutes(
                         lost = body.closedCause != null || (expected != null && bytesWritten < expected)
                         body.closedCause?.let { throw it }
                         if (lost) error("FileServer: incomplete upload — got $bytesWritten of $expected bytes")
-                        if (receiver == null) {
+                        if (attempt == null) {
                             storage.commit(resolved)
-                            uploadComplete = true
+                            committed = true
                         } else {
                             val event = ReceiveEvent.FileCompleted(
                                 relativePath,
@@ -252,32 +270,44 @@ internal fun Application.installFileServerRoutes(
                                 bytesWritten,
                                 resolved.savedFolders,
                             )
-                            receiver.commitInbound(event) {
-                                storage.commit(resolved) { receiver.movedToPhotos(event.file) }
-                                uploadComplete = true
+                            attempt.commit(event) {
+                                storage.commit(resolved) { receiver?.movedToPhotos(event.file) }
+                                committed = true
                             }
                         }
-                        return bytesWritten
+                        log.info {
+                            "received '$relativePath' from $fingerprint — $bytesWritten bytes → ${resolved.destination}"
+                        }
                     }
-                    val start = ReceiveEvent.Progress(relativePath, 0L, expected)
-                    val bytesWritten = receiver?.receiveUpload(start, ::write) ?: write()
-                    log.info {
-                        "received '$relativePath' from $fingerprint — $bytesWritten bytes → ${resolved.destination}"
+                    return resolved.destination
+                } catch (e: Exception) {
+                    if (attempt != null && !committed) {
+                        val failure = if (lost || e is CancellationException) {
+                            ReceiveEvent.ConnectionLost
+                        } else {
+                            ReceiveEvent.Failed(relativePath, FailureReason.ReceiverWriteFailed(500))
+                        }
+                        attempt.failed(failure)
                     }
-                    call.respond(HttpStatusCode.OK, mapOf("savedPath" to resolved.destination))
+                    throw e
+                } finally {
+                    if (!committed) abort?.invoke()
                 }
-            } catch (_: UploadAborted) {
-                log.info { "upload cancelled for '$relativePath'" }
-                call.respond(HttpStatusCode.Conflict, mapOf("error" to "receiver_cancelled"))
+            }
+
+            try {
+                val start = ReceiveEvent.Progress(relativePath, 0L, expected)
+                val path = receiver?.receiveUpload(start, ::upload) ?: upload(null)
+                call.respond(HttpStatusCode.OK, mapOf("savedPath" to path))
+            } catch (e: UploadAborted) {
+                if (e.receiverCancelled) {
+                    log.info { "upload cancelled for '$relativePath'" }
+                    call.respond(HttpStatusCode.Conflict, mapOf("error" to "receiver_cancelled"))
+                } else {
+                    log.warn { "upload expired for '$relativePath'" }
+                    call.respond(HttpStatusCode.RequestTimeout, mapOf("error" to "transfer_expired"))
+                }
             } catch (e: Exception) {
-                if (receiver != null && !uploadComplete) {
-                    val failure = if (lost || e is CancellationException) {
-                        ReceiveEvent.ConnectionLost
-                    } else {
-                        ReceiveEvent.Failed(relativePath, FailureReason.ReceiverWriteFailed(500))
-                    }
-                    withContext(NonCancellable) { receiver.handleInbound(failure) }
-                }
                 log.error { "upload failed for '$relativePath' — ${e.message ?: "unknown error"}" }
                 try {
                     call.respond(
@@ -286,8 +316,6 @@ internal fun Application.installFileServerRoutes(
                     )
                 } catch (_: Exception) {
                 }
-            } finally {
-                if (!uploadComplete) handle?.let { storage.abort(it) }
             }
         }
     }
@@ -303,6 +331,7 @@ internal suspend fun streamUploadBody(
     while (!input.isClosedForRead) {
         val n = input.readAvailable(buffer, 0, buffer.size)
         if (n <= 0) break
+        currentCoroutineContext().ensureActive()
         write(buffer, n)
         bytes += n
         onProgress(bytes)
