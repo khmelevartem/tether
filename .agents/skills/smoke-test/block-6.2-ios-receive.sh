@@ -125,6 +125,30 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
+# Locate app data container.
+CONTAINER=$(xcrun simctl get_app_container "$UDID" "$IOS_BUNDLE_ID" data 2>/dev/null || true)
+# Non-media files land directly in Documents/ (not in a Tether subdirectory).
+DOCS_DIR="$CONTAINER/Documents"
+
+# Assert .txt: must be present in Documents/ and byte-identical.
+if [ "$TXT_DONE" -eq 0 ]; then
+  echo "FAIL: iOS receive .txt — [send] done not seen in CLI A log"
+elif [ -z "$CONTAINER" ]; then
+  echo "FAIL: iOS receive .txt — could not resolve app container"
+elif [ ! -f "$DOCS_DIR/$TXT_NAME" ]; then
+  echo "FAIL: iOS receive .txt — $TXT_NAME not found in Documents/"
+elif ! diff "$TXT_SRC" "$DOCS_DIR/$TXT_NAME" >/dev/null 2>&1; then
+  echo "FAIL: iOS receive .txt — content differs from source"
+else
+  echo "PASS: iOS receive .txt — byte-identical in Documents/"
+  CARD_PNG="$(mktemp -d "/tmp/smoke-results-$SMOKE_ID.XXXXXX")/ios-received.png"
+  if xcrun simctl io "$UDID" screenshot "$CARD_PNG" && [ -s "$CARD_PNG" ]; then
+    echo "CHECK: iOS Received card for CLI A — $CARD_PNG"
+  else
+    echo "FAIL: iOS Received card screenshot unavailable"
+  fi
+fi
+
 # Send .jpg to iOS peer; wait for [send] done.
 DONE_BEFORE_JPG=$(grep -c '^\[send\] done' "$LOG_A" 2>/dev/null || true)
 DONE_BEFORE_JPG="${DONE_BEFORE_JPG:-0}"
@@ -151,26 +175,8 @@ if [ "$MP4_AVAILABLE" -eq 1 ]; then
   done
 fi
 
-# Give iOS time to write to Files and move media to Photos.
+# Give iOS time to move media to Photos.
 sleep 5
-
-# Locate app data container.
-CONTAINER=$(xcrun simctl get_app_container "$UDID" "$IOS_BUNDLE_ID" data 2>/dev/null || true)
-# Non-media files land directly in Documents/ (not in a Tether subdirectory).
-DOCS_DIR="$CONTAINER/Documents"
-
-# Assert .txt: must be present in Documents/ and byte-identical.
-if [ "$TXT_DONE" -eq 0 ]; then
-  echo "FAIL: iOS receive .txt — [send] done not seen in CLI A log"
-elif [ -z "$CONTAINER" ]; then
-  echo "FAIL: iOS receive .txt — could not resolve app container"
-elif [ ! -f "$DOCS_DIR/$TXT_NAME" ]; then
-  echo "FAIL: iOS receive .txt — $TXT_NAME not found in Documents/"
-elif ! diff "$TXT_SRC" "$DOCS_DIR/$TXT_NAME" >/dev/null 2>&1; then
-  echo "FAIL: iOS receive .txt — content differs from source"
-else
-  echo "PASS: iOS receive .txt — byte-identical in Documents/"
-fi
 
 # Capture new iOS log lines (those not present before the send).
 IOS_LOG_AFTER="$SMOKE_DIR/ios-log-after-recv.txt"
