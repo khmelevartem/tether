@@ -50,6 +50,7 @@ class PeerTransferEngine(
     private var inboundTimer: Job? = null
     private var inboundUpload: Job? = null
     private var receiverCancelled = false
+    private var awaitingForeground = false
 
     fun startOutbound(sources: List<FileSource>): Boolean {
         val current = _state.value
@@ -264,6 +265,20 @@ class PeerTransferEngine(
         }
     }
 
+    internal suspend fun receiverBackgrounded() = inboundLock.withLock {
+        if (_state.value is PeerTransferState.ActiveInbound) {
+            awaitingForeground = true
+            inboundTimer?.cancel()
+            inboundTimer = null
+        }
+    }
+
+    internal suspend fun receiverForegrounded() = inboundLock.withLock {
+        if (!awaitingForeground) return@withLock
+        awaitingForeground = false
+        applyInbound(ReceiveEvent.ConnectionLost, afterSuspension = true)
+    }
+
     internal suspend fun handleInbound(event: ReceiveEvent) = inboundLock.withLock {
         applyInbound(event)
         !receiverCancelled
@@ -312,8 +327,13 @@ class PeerTransferEngine(
         inboundUpdates.publish(InboundUpdate(peer, ReceiveEvent.MovedToPhotos(file), state))
     }
 
-    private suspend fun applyInbound(event: ReceiveEvent) {
+    private suspend fun applyInbound(event: ReceiveEvent, afterSuspension: Boolean = false) {
         val current = _state.value
+        if (event == ReceiveEvent.ConnectionLost &&
+            (awaitingForeground || current is PeerTransferState.Reconnecting)
+        ) {
+            return
+        }
         val active = current.inboundSnapshot()
         val next = when {
             current is PeerTransferState.ActiveOutbound -> return
@@ -331,6 +351,7 @@ class PeerTransferEngine(
             else -> active.receive(event)
         }
         if (!_state.compareAndSet(current, next)) return
+        if (next !is PeerTransferState.ActiveInbound || event is ReceiveEvent.Started) awaitingForeground = false
         when (event) {
             is ReceiveEvent.Started -> {
                 originalSources.value = emptyList()
@@ -342,11 +363,13 @@ class PeerTransferEngine(
                 inboundUpload?.cancel(UploadAborted())
             }
             is ReceiveEvent.BatchCompleted -> inboundUpload?.cancel(UploadAborted())
+            ReceiveEvent.ReceiverSuspended -> inboundUpload?.cancel()
             else -> Unit
         }
         if (inboundTimer != currentCoroutineContext().job) inboundTimer?.cancel()
-        inboundTimer = when (next) {
-            is PeerTransferState.ActiveInbound -> scope.launch {
+        inboundTimer = when {
+            awaitingForeground -> null
+            next is PeerTransferState.ActiveInbound -> scope.launch {
                 // A sender may disappear between uploads, without closing an active socket.
                 delay(60.seconds)
                 inboundLock.withLock {
@@ -357,13 +380,13 @@ class PeerTransferEngine(
                     }
                 }
             }
-            is PeerTransferState.Reconnecting -> scope.launch {
+            next is PeerTransferState.Reconnecting -> scope.launch {
                 for (remaining in next.remainingSeconds - 1 downTo 0) {
                     delay(1.seconds)
                     inboundLock.withLock {
                         if (inboundTimer != coroutineContext.job) return@launch
                         if (remaining == 0) {
-                            applyInbound(ReceiveEvent.TimedOut)
+                            applyInbound(if (afterSuspension) ReceiveEvent.ReceiverSuspended else ReceiveEvent.TimedOut)
                         } else {
                             _state.update { state ->
                                 if (state is PeerTransferState.Reconnecting) {

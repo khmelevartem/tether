@@ -357,12 +357,70 @@ class PeerTransferEngineTest {
     }
 
     @Test
-    fun `ReceiverSuspended event produces Error ReceiverSuspended`() = runTest {
-        val engine = engineInError()
-
-        val state = engine.state.value
-        assertIs<PeerTransferState.Error>(state)
+    fun `suspension waits for foreground before timing out and aborts an unfinished write`() = runTest {
+        val engine = engineInActiveInbound()
+        val upload = backgroundScope.launch {
+            engine.receiveUpload(ReceiveEvent.Progress("a", 3, 5)) { awaitCancellation() }
+        }
+        runCurrent()
+        engine.receiverBackgrounded()
+        engine.handleInbound(ReceiveEvent.ConnectionLost)
+        advanceTimeBy(90_000)
+        assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
+        engine.receiverForegrounded()
+        assertEquals(15, assertIs<PeerTransferState.Reconnecting>(engine.state.value).remainingSeconds)
+        advanceTimeBy(5_500)
+        engine.handleInbound(ReceiveEvent.ConnectionLost)
+        assertEquals(10, assertIs<PeerTransferState.Reconnecting>(engine.state.value).remainingSeconds)
+        advanceTimeBy(9_501)
+        val state = assertIs<PeerTransferState.Error>(engine.state.value)
         assertEquals(TransferErrorReason.ReceiverSuspended, state.reason)
+        assertEquals(FailureReason.ReceiverSuspended, assertIs<PerFileStatus.Failed>(state.perFile.single()).reason)
+        assertTrue(upload.isCancelled)
+        engine.handleInbound(ReceiveEvent.BatchCompleted(1))
+        assertEquals(state, engine.state.value)
+        engine.onDismiss()
+        assertIs<PeerTransferState.Idle>(engine.state.value)
+    }
+
+    @Test
+    fun `resend within suspension window restores progress and cancels the interrupted outcome`() = runTest {
+        val engine = engineInActiveInbound()
+        engine.handleInbound(ReceiveEvent.Progress("a", 3, 5))
+        engine.receiverBackgrounded()
+        engine.receiverForegrounded()
+        advanceTimeBy(14_000)
+        engine.handleInbound(ReceiveEvent.Progress("a", 1, 5))
+        advanceTimeBy(2_000)
+        assertEquals(1L, assertIs<PeerTransferState.ActiveInbound>(engine.state.value).receivedBytes)
+        engine.handleInbound(ReceiveEvent.FileCompleted("a", "/a", 5))
+        engine.handleInbound(ReceiveEvent.BatchCompleted(1))
+        assertEquals(1, assertIs<PeerTransferState.Received>(engine.state.value).received)
+    }
+
+    @Test
+    fun `foreground preserves a completed receipt and does not interrupt a new transfer`() = runTest {
+        val engine = engineInActiveInbound()
+        engine.receiverBackgrounded()
+        engine.handleInbound(ReceiveEvent.FileCompleted("a", "/a", 1))
+        engine.handleInbound(ReceiveEvent.BatchCompleted(1))
+        engine.receiverForegrounded()
+        assertIs<PeerTransferState.Received>(engine.state.value)
+        engine.handleInbound(ReceiveEvent.Started(1))
+        engine.receiverBackgrounded()
+        engine.handleInbound(ReceiveEvent.Started(2))
+        engine.receiverForegrounded()
+        assertEquals(2, assertIs<PeerTransferState.ActiveInbound>(engine.state.value).totalFiles)
+    }
+
+    @Test
+    fun `a disconnect before background retains its network error and original deadline`() = runTest {
+        val engine = engineInReconnecting()
+        advanceTimeBy(7_000L)
+        engine.receiverBackgrounded()
+        engine.receiverForegrounded()
+        advanceTimeBy(8_001L)
+        assertEquals(TransferErrorReason.NetworkLost, assertIs<PeerTransferState.Error>(engine.state.value).reason)
     }
 
     @Test

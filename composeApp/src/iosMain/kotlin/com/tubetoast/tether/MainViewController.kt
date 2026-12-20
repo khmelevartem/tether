@@ -13,11 +13,13 @@ import com.tubetoast.tether.logging.initLogging
 import com.tubetoast.tether.presentation.RootScreen
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -97,7 +99,7 @@ fun MainViewController(notifications: IosReceiptNotifications) = run {
                 `object` = null,
                 queue = null,
             ) { _ ->
-                active.value = true
+                active.update { true }
                 drainSharedFiles()
             }
 
@@ -105,19 +107,29 @@ fun MainViewController(notifications: IosReceiptNotifications) = run {
                 name = UIApplicationWillResignActiveNotification,
                 `object` = null,
                 queue = null,
-            ) { _ -> active.value = false }
+            ) { _ -> active.update { false } }
 
             val willEnterForegroundObserver = NSNotificationCenter.defaultCenter.addObserverForName(
                 name = UIApplicationWillEnterForegroundNotification,
                 `object` = null,
                 queue = null,
-            ) { _ -> container.healthMonitor.start(scope) }
+            ) { _ ->
+                container.peerTransferEngineRegistry.engines.value.values.forEach { engine ->
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) { engine.receiverForegrounded() }
+                }
+                container.healthMonitor.start(scope)
+            }
 
             val didEnterBackgroundObserver = NSNotificationCenter.defaultCenter.addObserverForName(
                 name = UIApplicationDidEnterBackgroundNotification,
                 `object` = null,
                 queue = null,
-            ) { _ -> container.healthMonitor.stop() }
+            ) { _ ->
+                container.healthMonitor.stop()
+                container.peerTransferEngineRegistry.engines.value.values.forEach { engine ->
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) { engine.receiverBackgrounded() }
+                }
+            }
 
             val sharedFilesObserver = NSNotificationCenter.defaultCenter.addObserverForName(
                 name = SHARED_FILES_AVAILABLE_NOTIFICATION,
