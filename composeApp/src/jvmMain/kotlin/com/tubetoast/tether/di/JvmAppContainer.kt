@@ -25,6 +25,7 @@ abstract class JvmAppContainer(
             trustedDeviceStore = trustedDeviceStore,
             deviceKeyPair = deviceKeyPair,
             tracker = transferActivityTracker,
+            registry = peerTransferEngineRegistry,
             deviceIdentityStore = deviceIdentityStore,
             discoveredDevicesStore = discoveredDevicesStore,
         )

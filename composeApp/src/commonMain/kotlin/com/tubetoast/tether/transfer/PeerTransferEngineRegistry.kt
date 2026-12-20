@@ -34,6 +34,8 @@ class PeerTransferEngineRegistry(
     private val _engines = MutableStateFlow<Map<PeerIdentity, PeerTransferEngine>>(emptyMap())
     val engines: StateFlow<Map<PeerIdentity, PeerTransferEngine>> = _engines.asStateFlow()
 
+    internal fun existingEngine(peer: PeerIdentity): PeerTransferEngine? = entries.load()[peer]?.engine
+
     fun engineFor(peer: PeerIdentity): PeerTransferEngine {
         while (true) {
             val current = entries.load()

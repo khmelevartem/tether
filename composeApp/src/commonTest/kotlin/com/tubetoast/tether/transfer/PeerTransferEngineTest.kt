@@ -5,9 +5,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -22,54 +24,45 @@ class PeerTransferEngineTest {
     private val peer = PeerIdentity("test-peer")
 
     private fun buildEngine(
-        events: MutableSharedFlow<ReceiveEvent> = MutableSharedFlow(extraBufferCapacity = 16),
         pauseChannel: Channel<Unit>? = null,
         sendOneOverride: (suspend (FileSource, (Long, Long?) -> Unit) -> Unit)? = null,
         scope: kotlinx.coroutines.CoroutineScope,
     ): PeerTransferEngine = PeerTransferEngine(
         peer = peer,
         batchSenderFactory = fakeBatchSender(sendOneOverride = sendOneOverride, pauseChannel = pauseChannel),
-        inboundEvents = events,
         scope = scope,
         peerPreferencesStore = FakePeerPreferencesStore(),
     )
 
-    private suspend fun TestScope.engineInActiveInbound(
-        events: MutableSharedFlow<ReceiveEvent> = MutableSharedFlow(extraBufferCapacity = 16),
-    ): PeerTransferEngine {
-        val engine = buildEngine(events = events, scope = backgroundScope)
+    private suspend fun TestScope.engineInActiveInbound(): PeerTransferEngine {
+        val engine = buildEngine(scope = backgroundScope)
         runCurrent()
-        events.emit(ReceiveEvent.Started("file.txt", 1))
+        engine.handleInbound(ReceiveEvent.Started(1))
         runCurrent()
         assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
         return engine
     }
 
-    private suspend fun TestScope.engineInReconnecting(
-        events: MutableSharedFlow<ReceiveEvent> = MutableSharedFlow(extraBufferCapacity = 16),
-    ): PeerTransferEngine {
-        val engine = engineInActiveInbound(events)
-        events.emit(ReceiveEvent.ConnectionLost(receivedSoFar = 0))
+    private suspend fun TestScope.engineInReconnecting(): PeerTransferEngine {
+        val engine = engineInActiveInbound()
+        engine.handleInbound(ReceiveEvent.ConnectionLost)
         runCurrent()
         assertIs<PeerTransferState.Reconnecting>(engine.state.value)
         return engine
     }
 
-    private suspend fun TestScope.engineInReceived(
-        events: MutableSharedFlow<ReceiveEvent> = MutableSharedFlow(extraBufferCapacity = 16),
-    ): PeerTransferEngine {
-        val engine = engineInActiveInbound(events)
-        events.emit(ReceiveEvent.BatchCompleted(received = 1, total = 1))
+    private suspend fun TestScope.engineInReceived(): PeerTransferEngine {
+        val engine = engineInActiveInbound()
+        engine.handleInbound(ReceiveEvent.FileCompleted("file.txt", "/file.txt", 100L))
+        engine.handleInbound(ReceiveEvent.BatchCompleted(received = 1))
         runCurrent()
         assertIs<PeerTransferState.Received>(engine.state.value)
         return engine
     }
 
-    private suspend fun TestScope.engineInError(
-        events: MutableSharedFlow<ReceiveEvent> = MutableSharedFlow(extraBufferCapacity = 16),
-    ): PeerTransferEngine {
-        val engine = engineInActiveInbound(events)
-        events.emit(ReceiveEvent.ReceiverSuspended)
+    private suspend fun TestScope.engineInError(): PeerTransferEngine {
+        val engine = engineInActiveInbound()
+        engine.handleInbound(ReceiveEvent.ReceiverSuspended)
         runCurrent()
         assertIs<PeerTransferState.Error>(engine.state.value)
         return engine
@@ -184,7 +177,6 @@ class PeerTransferEngineTest {
                 factoryInvocations++
                 fakeBatchSender()()
             },
-            inboundEvents = MutableSharedFlow(),
             scope = backgroundScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
         )
@@ -241,19 +233,81 @@ class PeerTransferEngineTest {
     }
 
     @Test
+    fun `inbound retries replace partial bytes and keep all committed paths after reconnect`() = runTest {
+        val engine = buildEngine(scope = backgroundScope)
+        engine.handleInbound(ReceiveEvent.Started(2, 100L))
+        engine.handleInbound(ReceiveEvent.FileCompleted("same", "/same", 70L))
+        engine.handleInbound(ReceiveEvent.Progress("same", 20L, 30L))
+        engine.handleInbound(ReceiveEvent.ConnectionLost)
+        advanceTimeBy(3_500L)
+        assertEquals(12, assertIs<PeerTransferState.Reconnecting>(engine.state.value).remainingSeconds)
+        engine.handleInbound(ReceiveEvent.Progress("same", 10L, 30L, 100L))
+        val active = assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
+        assertEquals(80L, active.receivedBytes)
+        assertEquals(100L, active.totalBytes)
+        assertEquals(100L, active.bytesPerSec)
+        engine.handleInbound(ReceiveEvent.FileCompleted("same", "/same_1", 30L))
+        engine.handleInbound(ReceiveEvent.BatchCompleted(2))
+        advanceTimeBy(90_000L)
+        val complete = assertIs<PeerTransferState.Received>(engine.state.value)
+        assertNull(complete.partialReason)
+        assertEquals(
+            listOf("/same", "/same_1"),
+            complete.perFile.filterIsInstance<PerFileStatus.Done>().map { it.savedPath },
+        )
+    }
+
+    @Test
+    fun `lost end times out to a terminal update even before the first upload`() = runTest {
+        val updates = InboundUpdates()
+        val observed = mutableListOf<InboundUpdate>()
+        val engine = PeerTransferEngine(
+            peer = peer,
+            batchSenderFactory = fakeBatchSender(),
+            inboundUpdates = updates,
+            scope = backgroundScope,
+            peerPreferencesStore = FakePeerPreferencesStore(),
+        )
+        backgroundScope.launch { updates.events.toList(observed) }
+        runCurrent()
+        engine.handleInbound(ReceiveEvent.Started(Int.MAX_VALUE))
+        assertTrue(assertIs<PeerTransferState.ActiveInbound>(engine.state.value).perFile.isEmpty())
+        advanceTimeBy(60_001L)
+        assertIs<PeerTransferState.Reconnecting>(engine.state.value)
+        advanceTimeBy(15_000L)
+        val error = assertIs<PeerTransferState.Error>(engine.state.value)
+        assertEquals(TransferErrorReason.NetworkLost, error.reason)
+        assertEquals(ReceiveEvent.TimedOut, observed.last().event)
+        assertEquals(error, observed.last().state)
+    }
+
+    @Test
+    fun `sender cancellation during reconnect beats the timeout and preserves completed files`() = runTest {
+        val engine = buildEngine(scope = backgroundScope)
+        engine.handleInbound(ReceiveEvent.Started(2))
+        engine.handleInbound(ReceiveEvent.FileCompleted("a", "/a", 0L))
+        engine.handleInbound(ReceiveEvent.Progress("b", 20L, null))
+        engine.handleInbound(ReceiveEvent.ConnectionLost)
+        engine.handleInbound(ReceiveEvent.BatchCompleted(1, senderCancelled = true))
+        advanceTimeBy(16_000L)
+        val received = assertIs<PeerTransferState.Received>(engine.state.value)
+        assertEquals(PartialOutcome.SenderCancelled, received.partialReason)
+        assertEquals("/a", assertIs<PerFileStatus.Done>(received.perFile.single()).savedPath)
+    }
+
+    @Test
     fun `inbound Started Progress FileCompleted BatchCompleted produces Received`() = runTest {
-        val events = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 16)
-        val engine = engineInActiveInbound(events)
+        val engine = engineInActiveInbound()
 
-        events.emit(ReceiveEvent.Progress("file.txt", 50L, 100L))
+        engine.handleInbound(ReceiveEvent.Progress("file.txt", 50L, 100L))
         runCurrent()
         assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
 
-        events.emit(ReceiveEvent.FileCompleted("file.txt"))
+        engine.handleInbound(ReceiveEvent.FileCompleted("file.txt", "/file.txt", 100L))
         runCurrent()
         assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
 
-        events.emit(ReceiveEvent.BatchCompleted(received = 1, total = 1))
+        engine.handleInbound(ReceiveEvent.BatchCompleted(received = 1))
         runCurrent()
 
         val state = engine.state.value
@@ -264,8 +318,7 @@ class PeerTransferEngineTest {
 
     @Test
     fun `ReceiverSuspended event produces Error ReceiverSuspended`() = runTest {
-        val events = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 16)
-        val engine = engineInError(events)
+        val engine = engineInError()
 
         val state = engine.state.value
         assertIs<PeerTransferState.Error>(state)
@@ -287,12 +340,12 @@ class PeerTransferEngineTest {
 
     @Test
     fun `BatchCompleted with failed CancelledByUser files produces ReceiverCancelled partial reason`() = runTest {
-        val events = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 16)
-        val engine = engineInActiveInbound(events)
-
-        events.emit(ReceiveEvent.Failed("skipped.txt", FailureReason.CancelledByUser))
+        val engine = buildEngine(scope = backgroundScope)
+        engine.handleInbound(ReceiveEvent.Started(2))
+        engine.handleInbound(ReceiveEvent.FileCompleted("file.txt", "/file.txt", 100L))
+        engine.handleInbound(ReceiveEvent.Failed("skipped.txt", FailureReason.CancelledByUser))
         runCurrent()
-        events.emit(ReceiveEvent.BatchCompleted(received = 1, total = 2))
+        engine.handleInbound(ReceiveEvent.BatchCompleted(received = 1))
         runCurrent()
 
         val state = engine.state.value
@@ -301,19 +354,19 @@ class PeerTransferEngineTest {
     }
 
     @Test
-    fun `BatchCompleted with partial receive and no cancellations produces ConnectionLost partial reason`() = runTest {
-        val events = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 16)
-        val engine = buildEngine(events = events, scope = backgroundScope)
+    fun `BatchCompleted with unacknowledged files and no cancellations reports skipped files`() = runTest {
+        val engine = buildEngine(scope = backgroundScope)
         runCurrent()
 
-        events.emit(ReceiveEvent.Started("file.txt", 2))
+        engine.handleInbound(ReceiveEvent.Started(2))
+        engine.handleInbound(ReceiveEvent.FileCompleted("file.txt", "/file.txt", 100L))
         runCurrent()
-        events.emit(ReceiveEvent.BatchCompleted(received = 1, total = 2))
+        engine.handleInbound(ReceiveEvent.BatchCompleted(received = 1))
         runCurrent()
 
         val state = engine.state.value
         assertIs<PeerTransferState.Received>(state)
-        assertIs<PartialOutcome.ConnectionLost>(state.partialReason)
+        assertEquals(PartialOutcome.FilesUnreadable(1), state.partialReason)
     }
 
     @Test
@@ -354,15 +407,14 @@ class PeerTransferEngineTest {
 
     @Test
     fun `inbound ReceiveEvent Failed sets perFile entry to Failed`() = runTest {
-        val events = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 16)
-        val engine = buildEngine(events = events, scope = backgroundScope)
+        val engine = buildEngine(scope = backgroundScope)
         runCurrent()
 
-        events.emit(ReceiveEvent.Started("x.txt", 1))
+        engine.handleInbound(ReceiveEvent.Started(1))
         runCurrent()
-        events.emit(ReceiveEvent.Progress("x.txt", 50L, 100L))
+        engine.handleInbound(ReceiveEvent.Progress("x.txt", 50L, 100L))
         runCurrent()
-        events.emit(ReceiveEvent.Failed("x.txt", FailureReason.ReceiverWriteFailed(null)))
+        engine.handleInbound(ReceiveEvent.Failed("x.txt", FailureReason.ReceiverWriteFailed(null)))
         runCurrent()
 
         val state = engine.state.value
@@ -374,12 +426,11 @@ class PeerTransferEngineTest {
 
     @Test
     fun `inbound ConnectionLost transitions to Reconnecting Inbound`() = runTest {
-        val events = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 16)
-        val engine = engineInActiveInbound(events)
+        val engine = engineInActiveInbound()
 
-        events.emit(ReceiveEvent.Progress("file.txt", 50L, 100L))
+        engine.handleInbound(ReceiveEvent.Progress("file.txt", 50L, 100L))
         runCurrent()
-        events.emit(ReceiveEvent.ConnectionLost(receivedSoFar = 0))
+        engine.handleInbound(ReceiveEvent.ConnectionLost)
         runCurrent()
 
         val state = engine.state.value
@@ -389,13 +440,14 @@ class PeerTransferEngineTest {
 
     @Test
     fun `inbound BatchCompleted with received less than total sets partialReason`() = runTest {
-        val events = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 16)
-        val engine = buildEngine(events = events, scope = backgroundScope)
+        val engine = buildEngine(scope = backgroundScope)
         runCurrent()
 
-        events.emit(ReceiveEvent.Started("file.txt", 3))
+        engine.handleInbound(ReceiveEvent.Started(3))
+        engine.handleInbound(ReceiveEvent.FileCompleted("a", "/a", 100L))
+        engine.handleInbound(ReceiveEvent.FileCompleted("b", "/b", 100L))
         runCurrent()
-        events.emit(ReceiveEvent.BatchCompleted(received = 2, total = 3))
+        engine.handleInbound(ReceiveEvent.BatchCompleted(received = 2))
         runCurrent()
 
         val state = engine.state.value
@@ -501,7 +553,6 @@ class PeerTransferEngineTest {
                 factoryInvocations++
                 fakeBatchSender()()
             },
-            inboundEvents = MutableSharedFlow(),
             scope = backgroundScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
         )
@@ -546,8 +597,7 @@ class PeerTransferEngineTest {
 
     @Test
     fun `startOutbound returns false when ActiveInbound`() = runTest {
-        val events = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 16)
-        val engine = engineInActiveInbound(events)
+        val engine = engineInActiveInbound()
 
         val result = engine.startOutbound(listOf(FakeFileSource("b.txt", 200L)))
         runCurrent()
@@ -558,8 +608,7 @@ class PeerTransferEngineTest {
 
     @Test
     fun `startOutbound returns false when Reconnecting`() = runTest {
-        val events = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 16)
-        val engine = engineInReconnecting(events)
+        val engine = engineInReconnecting()
 
         val result = engine.startOutbound(listOf(FakeFileSource("b.txt", 200L)))
         runCurrent()

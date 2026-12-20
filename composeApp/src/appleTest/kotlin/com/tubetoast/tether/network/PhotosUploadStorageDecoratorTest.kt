@@ -446,7 +446,7 @@ private class FakeUploadStorage(
         return UploadHandle(destination = "/fake/$relativePath", createdDirs = emptyList())
     }
 
-    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle): Long {
+    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long {
         writeBodyCalled = true
         return bytesWritten
     }

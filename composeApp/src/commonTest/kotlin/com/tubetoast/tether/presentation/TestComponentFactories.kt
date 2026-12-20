@@ -22,7 +22,6 @@ import com.tubetoast.tether.transfer.PendingFilesRepository
 import com.tubetoast.tether.transfer.fakeBatchSender
 import com.tubetoast.tether.transfer.fakePeerTransferEngineRegistry
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableSharedFlow
 
 internal fun fakePeerTransferComponentFactory(
     coroutineScope: CoroutineScope,
@@ -41,7 +40,6 @@ internal fun fakePeerTransferComponentFactory(
         val engine = PeerTransferEngine(
             peer = peer.id,
             batchSenderFactory = fakeBatchSender(),
-            inboundEvents = MutableSharedFlow(),
             scope = coroutineScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
         )

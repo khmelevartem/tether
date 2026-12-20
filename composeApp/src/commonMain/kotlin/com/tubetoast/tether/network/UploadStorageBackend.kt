@@ -28,5 +28,5 @@ internal interface UploadStorageBackend {
     fun atomicCreateFile(path: String): Boolean
 
     /** Streams [body] into the file at [destination]; returns bytes written. Throws on I/O error or short write. */
-    suspend fun writeBody(body: ByteReadChannel, destination: String): Long
+    suspend fun writeBody(body: ByteReadChannel, destination: String, onProgress: OnWrite = {}): Long
 }

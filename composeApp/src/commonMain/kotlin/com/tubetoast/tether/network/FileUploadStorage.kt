@@ -37,8 +37,8 @@ internal class FileUploadStorage(
         }
     }
 
-    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle): Long =
-        backend.writeBody(body, handle.destination)
+    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long =
+        backend.writeBody(body, handle.destination, onProgress)
 
     override fun abort(handle: UploadHandle) {
         backend.deleteFileIfExists(handle.destination)

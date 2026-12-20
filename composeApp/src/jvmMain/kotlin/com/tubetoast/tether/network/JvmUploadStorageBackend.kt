@@ -1,7 +1,6 @@
 package com.tubetoast.tether.network
 
 import io.ktor.utils.io.ByteReadChannel
-import io.ktor.utils.io.jvm.javaio.toInputStream
 import java.io.File
 import java.io.IOException
 
@@ -56,10 +55,8 @@ internal class JvmUploadStorageBackend(
     // File.createNewFile is atomic and available since API 1; Files.createFile would need minSdk 26.
     override fun atomicCreateFile(path: String): Boolean = File(path).createNewFile()
 
-    override suspend fun writeBody(body: ByteReadChannel, destination: String): Long =
-        body.toInputStream().use { input ->
-            File(destination).outputStream().use { output ->
-                input.copyTo(output, bufferSize = UPLOAD_BUFFER_SIZE)
-            }
+    override suspend fun writeBody(body: ByteReadChannel, destination: String, onProgress: OnWrite): Long =
+        File(destination).outputStream().use { output ->
+            streamUploadBody(body, onProgress) { buffer, length -> output.write(buffer, 0, length) }
         }
 }

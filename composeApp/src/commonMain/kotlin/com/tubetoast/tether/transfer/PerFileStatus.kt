@@ -18,6 +18,7 @@ sealed interface PerFileStatus {
     data class Done(
         override val name: String,
         override val size: Long?,
+        val savedPath: String? = null,
     ) : PerFileStatus
 
     data class Failed(

@@ -6,9 +6,13 @@ import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PairRequest
 import com.tubetoast.tether.protocol.PairResponse
 import com.tubetoast.tether.protocol.PeerAnnouncement
+import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.security.TrustedDeviceStore
 import com.tubetoast.tether.security.deviceIdFromPublicKey
+import com.tubetoast.tether.transfer.FailureReason
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
+import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
+import com.tubetoast.tether.transfer.ReceiveEvent
 import com.tubetoast.tether.transfer.TransferActivityTracker
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
@@ -25,12 +29,16 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.debug
 import ru.pocketbyte.kydra.log.error
 import ru.pocketbyte.kydra.log.info
 import ru.pocketbyte.kydra.log.warn
 import ru.pocketbyte.kydra.log.wrapper.withTag
+import kotlin.time.TimeSource
 
 internal const val FINGERPRINT_HEADER = "X-Tether-Fingerprint"
 private val fingerprintPattern = Regex("[0-9a-f]{64}")
@@ -59,12 +67,14 @@ internal data class UploadHandle(
     val createdDirs: List<String>,
 )
 
+internal typealias OnWrite = suspend (bytesWritten: Long) -> Unit
+
 internal interface UploadStorage {
     fun ensureRoot()
 
     fun resolveDestination(relativePath: String): UploadHandle
 
-    suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle): Long
+    suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite = {}): Long
 
     /**
      * Called exactly once on the success path, after the route confirms the body is complete
@@ -82,6 +92,7 @@ internal fun Application.installFileServerRoutes(
     tracker: TransferActivityTracker = NoOpTransferActivityTracker,
     deviceIdentityStore: DeviceIdentityStore? = null,
     discoveredDevicesStore: DiscoveredDevicesStore? = null,
+    registry: PeerTransferEngineRegistry? = null,
 ) {
     install(ContentNegotiation) { json() }
     routing {
@@ -148,6 +159,11 @@ internal fun Application.installFileServerRoutes(
                 call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_transfer_begin"))
                 return@post
             }
+            val peer = PeerIdentity(fingerprint)
+            val receiver = registry?.existingEngine(peer) ?: discoveredDevicesStore?.nameFor(fingerprint)?.let {
+                registry?.engineFor(peer)
+            }
+            receiver?.handleInbound(ReceiveEvent.Started(files, bytes))
             log.info { "transfer-begin from $fingerprint — $files files, $bytes bytes" }
             call.respond(HttpStatusCode.OK)
         }
@@ -165,6 +181,10 @@ internal fun Application.installFileServerRoutes(
                 call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_transfer_end"))
                 return@post
             }
+            registry
+                ?.existingEngine(
+                    PeerIdentity(fingerprint),
+                )?.handleInbound(ReceiveEvent.BatchCompleted(sent, cancelled))
             log.info { "transfer-end from $fingerprint — $sent files, cancelled=$cancelled" }
             call.respond(HttpStatusCode.OK)
         }
@@ -185,30 +205,65 @@ internal fun Application.installFileServerRoutes(
                 )
                 return@post
             }
+            val receiver = fingerprint?.let { registry?.existingEngine(PeerIdentity(it)) }
+            val expected = call.request.contentLength()
+            receiver?.handleInbound(ReceiveEvent.Progress(relativePath, 0L, expected))
             var uploadComplete = false
+            var lost = false
             var handle: UploadHandle? = null
             try {
                 val resolved = storage.resolveDestination(relativePath)
                 handle = resolved
                 tracker.withActiveTransfer {
                     val body = call.receiveChannel()
-                    val bytesWritten = storage.writeBody(body, resolved)
+                    val started = TimeSource.Monotonic.markNow()
+                    var lastReport = 0L
+                    val bytesWritten = try {
+                        storage.writeBody(body, resolved) { bytes ->
+                            if (receiver != null) {
+                                val elapsed = started.elapsedNow().inWholeMilliseconds
+                                if (elapsed - lastReport >= 100) {
+                                    lastReport = elapsed
+                                    val rate = (bytes * 1000.0 / elapsed).toLong()
+                                    receiver.handleInbound(ReceiveEvent.Progress(relativePath, bytes, expected, rate))
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        lost = body.closedCause != null
+                        throw e
+                    }
                     // Ktor closes the body channel silently when the client disconnects
                     // mid-stream. closedCause covers exceptional close; the Content-Length
                     // comparison covers clean close on incomplete bodies.
+                    lost = body.closedCause != null || (expected != null && bytesWritten < expected)
                     body.closedCause?.let { throw it }
-                    val expected = call.request.contentLength()
-                    if (expected != null && bytesWritten < expected) {
+                    if (lost) {
                         error("FileServer: incomplete upload — got $bytesWritten of $expected bytes")
                     }
                     storage.commit(resolved)
                     uploadComplete = true
+                    if (receiver != null) {
+                        withContext(NonCancellable) {
+                            receiver.handleInbound(
+                                ReceiveEvent.FileCompleted(relativePath, resolved.destination, bytesWritten),
+                            )
+                        }
+                    }
                     log.info {
                         "received '$relativePath' from $fingerprint — $bytesWritten bytes → ${resolved.destination}"
                     }
                     call.respond(HttpStatusCode.OK, mapOf("savedPath" to resolved.destination))
                 }
             } catch (e: Exception) {
+                if (receiver != null && !uploadComplete) {
+                    val failure = if (lost || e is CancellationException) {
+                        ReceiveEvent.ConnectionLost
+                    } else {
+                        ReceiveEvent.Failed(relativePath, FailureReason.ReceiverWriteFailed(500))
+                    }
+                    withContext(NonCancellable) { receiver.handleInbound(failure) }
+                }
                 log.error { "upload failed for '$relativePath' — ${e.message ?: "unknown error"}" }
                 try {
                     call.respond(
@@ -226,12 +281,17 @@ internal fun Application.installFileServerRoutes(
 
 internal suspend fun streamUploadBody(
     input: ByteReadChannel,
+    onProgress: OnWrite = {},
     write: (buffer: ByteArray, length: Int) -> Unit,
-) {
+): Long {
+    var bytes = 0L
     val buffer = ByteArray(UPLOAD_BUFFER_SIZE)
     while (!input.isClosedForRead) {
         val n = input.readAvailable(buffer, 0, buffer.size)
         if (n <= 0) break
         write(buffer, n)
+        bytes += n
+        onProgress(bytes)
     }
+    return bytes
 }
