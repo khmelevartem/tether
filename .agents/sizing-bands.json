@@ -1,0 +1,9 @@
+{
+  "metric": "mean ROOT review comments per closed sized issue with a merged PR",
+  "generated_by": ".agents/scripts/review-burden.py --write",
+  "bands": {
+    "S": 0.5,
+    "M": 3.1,
+    "L": 10.5
+  }
+}

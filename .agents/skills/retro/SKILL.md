@@ -1,0 +1,142 @@
+---
+name: retro
+description: Review the history of a Tether issue and PR, identify systemic improvements and apply approved changes on a separate retro branch. Use for retrospectives or «разбор по задаче».
+---
+
+Run a retrospective on task <issue number> (and the associated PR, if any).
+
+The goal is not a report for its own sake and not a catalog of pointwise mistakes, but **systemic improvements**: what in the prompts, skills, documentation, or project structure needs to change so that future assignees can do quality work more easily. Every conclusion must end with an action.
+
+**What the retro is NOT interested in.** Pointwise agent mistakes that the reviewer caught and that were fixed in the same PR — this is the system working as intended, not a failure. The retro is not about "the agent could have been more careful". The retro is about "how to make this class of mistakes unlikely regardless of attentiveness".
+
+**What the retro IS interested in.** Systemic gaps (gaps in docs / skills / prompts) and systemic successes (what went unexpectedly smoothly due to architecture / tool / pattern — and how to reproduce it in future tasks).
+
+---
+
+## Before you start — context-bias gate
+
+A retro run in the same context that produced the work inherits that work's framing: the agent just argued for these decisions and will rationalise them, and the signals it is least able to see from inside — an option pruned, an approach abandoned — are the most valuable ones. Reset before analysing.
+
+```bash
+python3 .agents/skills/retro/retro-context-gate.py
+```
+
+It measures the **current** main-thread context (not peak, which stays high after a compaction). On `ABORT`, stop the retro immediately and ask the user to `/compact` or start a fresh session, then re-invoke `$retro` — a biased pass is worse than a delayed one. A freshly compacted or fresh session clears the gate; Step 1 then re-derives the facts from the transcript and commit sequence, not from the compaction summary. On `UNKNOWN`, proceed but lean hard on Step 1's primary sources.
+
+---
+
+## Step 0 — Load the writing discipline
+
+Every change a retro produces is a long-lived artifact. Read [`docs/engineering/long-lived-artifacts.md`](../../../docs/engineering/long-lived-artifacts.md) before drafting any wording and apply it through the analysis and proposed edits, not only at the Step 6 commit gate.
+
+---
+
+## Step 1 — Gather facts
+
+Assemble the dossier in one brief:
+
+```bash
+.agents/skills/retro/task-dossier.sh <N>
+```
+
+It gathers every PR for the issue — superseded and closed attempts included, since a replaced first approach is the task history — and the merge-commit; pass a PR and merge-commit as the second and third arguments to override.
+
+**The transcript is the primary source.** Confirm the transcript covers this task. For another thread, set `TETHER_RETRO_THREAD_ID` to its Codex thread ID when running the dossier. Read its `event_msg` / `user_message` user turns first and in full — every correction, redirect, or repeated request marks where the system leaned on the user instead of carrying the work. Never run the retro off a compaction summary: it drops the decision-path and reframes process failures as settled background.
+
+Reconstruct the **path**, not the end-state. The costliest signals — a wrong-axis decision, redone — leave no trace in the final diff; they live only in the order of the work. If the transcript is gone, fall back to the surviving sub-agent logs plus the commit sequence.
+
+---
+
+## Step 2 — Systemic analysis
+
+Focus: **system → action**, not "agent → attentiveness".
+
+**Search lens — weight signals before cataloguing them.** The first signal that surfaces is usually the most *visible* defect, not the most *valuable*. Hunt by:
+- **Cost, not visibility.** Rank by the rework a gap caused — a decision built on the wrong axis and redone outranks a discrete thing review missed. Follow the longest detour in the task's history to its root.
+- **Where the human was the safety net.** Every point where the user had to correct, re-explain, repeat a request, or run a manual audit is a systemic signal — the system leaned on the user where a doc / skill / prompt / check should have carried it. Recurrence — the same kind of correction needed more than once — raises the priority.
+- **Wrong question, not wrong answer.** Look for framing/axis mismatches — the answer was locally fine but the question was on the wrong axis (mechanism asked when the user cared about the observable outcome). These hide because every step looks correct in isolation.
+- **The whole arc.** Spread the scan across design → implement → review → feedback → close; one phase rarely holds all the signals.
+- **No trace in the end-state.** A signal that left nothing in the final diff (an option pruned, an approach abandoned, a premise that removed work before it was written) is invisible to a review of the merged artifacts and is exactly where the heaviest cost hides. Reconstruct it from the sequence, not the result.
+
+**Systemic gaps:**
+- A gap in `AGENTS.md` / `docs/engineering/` / a skill / a template that made the mistake *programmatic*?
+- Did the assignee / reviewer rely on something that turned out to be incorrect or outdated (doc, example, 3rd-party claim)?
+- A class of review comments that can be caught by tooling / a hook / a rule — not by attention?
+- What was missing in the issue/spec to start without clarifications?
+
+**Systemic successes:**
+- What went unexpectedly smoothly, and why?
+- Is there a reproducible logic — to codify as a principle in `docs/engineering/`, a check in a skill, an item in an agent brief?
+- A free multiplier (one action → multiple platforms/tasks)? By what mechanism, how to extend it to similar cases?
+
+If there are neither gaps nor successes worth recording — close with "I see no systemic changes", don't invent action items for the sake of form.
+
+---
+
+## Step 3 — Bug analysis (only if the task is a bugfix)
+
+Bugfix = the system let a bug through to main. Retro is mandatory. Systemically:
+
+1. **How did the bug get into main?** Absence of a class of tests; a guide described a pattern that led to the bug; review didn't catch it — which specific check didn't work; an edge case was known but not recorded.
+2. **Where is systemic protection needed?** A test for the class of bugs, validation, a check in `$code-review`, a hook on a pattern, an example/restriction in `AGENTS.md` or the spec.
+
+Simple protection — in the retro PR; larger — as a separate issue.
+
+---
+
+## Step 4 — What to optimize
+
+Based on steps 2–3, identify specific systemic changes. Categories:
+
+| Category | When to touch |
+|----------|--------------|
+| `.agents/skills/<name>/SKILL.md` | The skill (workflow procedure or orchestration) didn't cover the needed scenario, didn't prevent a class of errors, or lacked a needed step |
+| `.codex/hooks.json` and `.codex/hooks/` | A lifecycle event needs a mechanical check |
+| `.codex/agents/<name>.toml` | A sub-agent's brief is incomplete, allowed an out-of-scope decision, or missed a check |
+| `AGENTS.md` | A convention / process / project structure is not recorded — the agent had to guess |
+| `docs/engineering/` | An architectural principle / pattern is recorded incorrectly, incompletely, or its examples diverge from reality |
+| `docs/product/features/` | A feature spec is incomplete or missing where it would have been useful |
+| `.agents/skills/create-issue` | Issues came out with insufficient context for direct implementation |
+| Hook in `scripts/install-hooks.sh` | A class of errors is catchable automatically at the git operation level, not only by instruction |
+
+For each potential change explicitly state **which systemic gap it addresses** — without this link the change becomes an addition "just in case".
+
+---
+
+## Step 5 — Formulate actions (without applying)
+
+Based on the analysis, compile a list of proposed changes. **Do not apply them immediately** — explicit approval is needed first.
+
+For each improvement specify:
+- What exactly to change (file, section)
+- Which systemic gap or systemic success it addresses (explicit link to a specific incident / effect from the task history)
+- Size: "small" (fix in place) or "task" (separate issue)
+
+Output the list and explicitly ask:
+
+> Do you confirm these changes? If not — tell me what to adjust.
+
+**Do not proceed to step 6 without an explicit "yes" or "ok" from the user.**
+
+---
+
+## Step 6 — Apply (only after approval)
+
+**Make all changes on a separate branch from `main`, not directly on `main`.** Retro fixes are the same process as regular tasks: branch → commit → PR → review. Even if the changes are small and in `.agents/`, `.codex/` — they go through a PR, so that a trace remains and rollback is possible.
+
+For each confirmed improvement:
+
+**If the change is small** (edit in a document, clarification in a skill) — do it right now and show the diff.
+
+**Long-lived-artifacts compliance check before commit.** Every prose edit retro produces lands in a long-lived artifact by construction. Before committing, audit every paragraph and bullet against [`docs/engineering/long-lived-artifacts.md`](../../../docs/engineering/long-lived-artifacts.md).
+
+**If the change requires a separate task** — create an issue via the `create-issue` skill. The name should read as a useful increment to the workflow, for example:
+- "Add check X to code-review/SKILL.md"
+- "Clarify scope of implement skill for case Y"
+
+**PR title for retro fixes** must start with `retro from #<PR>: ...`, where `<PR>` is the number of the original PR the retro was run on. This gives an immediately visible link and simplifies search. Example: `retro from #70: clarify smoke step in close-issue skill`.
+
+**Retro outcome** — output as a list:
+- ✅ Done immediately: [what exactly, which gap/success it addresses]
+- 📋 Planned: [issue #N — what, which gap it addresses]
+- 💡 Observation without action: [if any — why without action]

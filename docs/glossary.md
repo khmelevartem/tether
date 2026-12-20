@@ -1,12 +1,12 @@
 # Glossary
 
-Single source of vocabulary for Tether. New entries land when [`review-glossary`](../.claude/agents/review-glossary.md) flags an undocumented term in a PR diff and the writing agent adds the entry as part of addressing the finding. Mechanism: [`glossary-discipline.md`](engineering/glossary-discipline.md).
+Single source of vocabulary for Tether. New entries land when [`review-glossary`](../.codex/agents/review-glossary.toml) flags an undocumented term in a PR diff and the writing agent adds the entry as part of addressing the finding. Mechanism: [`glossary-discipline.md`](engineering/glossary-discipline.md).
 
 Sections are in fixed order. Each entry is one line: bold term, 1–2 sentence definition, optional `_Avoid:_` list of near-synonyms, optional `(see <link>)` to the living doc that owns the deeper rule.
 
 ## Product
 
-User-facing concepts. The vocabulary [`spec-writer`](../.claude/agents/spec-writer.md) and [`ux-expert`](../.claude/agents/ux-expert.md) use.
+User-facing concepts. The vocabulary [`spec-writer`](../.codex/agents/spec-writer.toml) and [`ux-expert`](../.codex/agents/ux-expert.toml) use.
 
 - **Transfer** — one user-initiated send of one or more files from one device to another.
 - **Pairing** — the one-time consent step where two devices agree to recognise each other for future transfers without re-prompting, gated by SAS comparison. _Avoid:_ handshake, trust establishment; PIN entry, code entry (pairing compares a SAS, it does not take an entered secret).
@@ -28,7 +28,7 @@ User-facing concepts. The vocabulary [`spec-writer`](../.claude/agents/spec-writ
 
 ## Technical
 
-Engineering concepts. The vocabulary [`architect`](../.claude/agents/architect.md), `coder`, and the review agents use.
+Engineering concepts. The vocabulary [`architect`](../.codex/agents/architect.toml), `coder`, and the review agents use.
 
 - **Discovery** — the layer that announces a device's presence and finds peers on the local network. _Avoid:_ announce (verb only). (see [discovery.md](engineering/discovery.md))
 - **Rendezvous** — a post-discovery `/hello` mechanism that resolves asymmetric discovery (one side saw the other but not vice versa), primarily for the hotspot scenario. Distinct from Discovery itself.
@@ -57,11 +57,11 @@ Engineering concepts. The vocabulary [`architect`](../.claude/agents/architect.m
 - **Reconnect window** — the bounded time after a connection drop during which an active transfer waits for the peer to reappear and resumes from where it left off; expiry yields a definitive `NetworkLost` failure.
 - **Drift** — a usage of a term that contradicts its glossary definition, or absence of a glossary entry for a term that recurs across long-lived artifacts.
 - **Living doc** — a `docs/engineering/<name>.md` artifact that captures the present-tense rules for a subsystem; distinct from an ADR (one-time decision) and a knowledge entry (solved-problem note).
-- **Long-lived artifact** — any prose surface that outlives the task that birthed it: `CLAUDE.md`, `docs/`, `.claude/skills/**`, `.claude/agents/**`, `.claude/commands/**`, KDoc, inline comments, error messages. Governed by the discipline in [long-lived-artifacts.md](engineering/long-lived-artifacts.md). _Avoid:_ doc, documentation when the lifetime contrast with task-scoped prose (commit message, PR description) is what matters.
-- **Epic** — a GitHub issue titled `EPIC: …` that parents one or more sub-issues, grouping the work of a single feature or initiative; the unit the feature index and `/progress` chapters map onto. Both the `EPIC:` title and at least one sub-issue are required for tooling to treat an issue as one. _Avoid:_ parent issue, umbrella issue, tracking issue when the `EPIC:`-titled grouping is meant.
+- **Long-lived artifact** — any prose surface that outlives the task that birthed it: `AGENTS.md`, `docs/`, `.agents/**`, `.codex/**`, KDoc, inline comments, error messages. Governed by the discipline in [long-lived-artifacts.md](engineering/long-lived-artifacts.md). _Avoid:_ doc, documentation when the lifetime contrast with task-scoped prose (commit message, PR description) is what matters.
+- **Epic** — a GitHub issue titled `EPIC: …` that parents one or more sub-issues, grouping the work of a single feature or initiative; the unit the feature index and `$progress` chapters map onto. Both the `EPIC:` title and at least one sub-issue are required for tooling to treat an issue as one. _Avoid:_ parent issue, umbrella issue, tracking issue when the `EPIC:`-titled grouping is meant.
 - **Slug** — a short lowercase hyphenated identifier derived from a title or name, safe for file paths and git branch names; used for feature directories (`docs/product/features/<slug>/`) and issue worktree branches (`<N>-<slug>`). _Avoid:_ handle, permalink.
-- **UX brief** — the how-it-feels design artifact at `docs/product/features/<slug>/ux-brief.md`, authored by [`ux-expert`](../.claude/agents/ux-expert.md) from a feature spec; fixes screens, states, flows, conceptual components, and platform idioms before any UI code. Distinct from the spec (what/why) and a living doc (subsystem rules). _Avoid:_ UX spec, design doc.
-- **Conceptual component** — a UI pattern a UX brief names at the pattern level (e.g. "paired-device row"); [`ui-expert`](../.claude/agents/ui-expert.md) maps each to an actual composable, reusing one or building a new one. Distinct from a Decompose Component (a Presentation-layer unit) and a Compose composable. _Avoid:_ widget; component when the Decompose unit is meant.
+- **UX brief** — the how-it-feels design artifact at `docs/product/features/<slug>/ux-brief.md`, authored by [`ux-expert`](../.codex/agents/ux-expert.toml) from a feature spec; fixes screens, states, flows, conceptual components, and platform idioms before any UI code. Distinct from the spec (what/why) and a living doc (subsystem rules). _Avoid:_ UX spec, design doc.
+- **Conceptual component** — a UI pattern a UX brief names at the pattern level (e.g. "paired-device row"); [`ui-expert`](../.codex/agents/ui-expert.toml) maps each to an actual composable, reusing one or building a new one. Distinct from a Decompose Component (a Presentation-layer unit) and a Compose composable. _Avoid:_ widget; component when the Decompose unit is meant.
 - **Platform idiom** — the local convention for an interaction on a given platform: Material on Android, HIG on iOS/macOS, conventional desktop on JVM. Honouring it per platform (back, confirmations, pickers, notifications) is what makes cross-platform consistency a shared mental model rather than pixel-identical screens. _Avoid:_ native pattern.
 - **Bonjour** — Apple's implementation of mDNS/DNS-SD service discovery, used by Tether's macOS Desktop publisher via the system `mDNSResponder` daemon and JNA bindings. _Avoid:_ saying "Bonjour" when meaning any mDNS implementation — say "mDNS" instead.
 - **Token** — a named value in `TetherTheme` (color, typography, spacing, shape) read via `TetherTheme.<scale>` from the composition rather than hardcoded. _Avoid:_ constant, raw value, magic number, theme value. (see [ui-style-guide.md](engineering/ui-style-guide.md))

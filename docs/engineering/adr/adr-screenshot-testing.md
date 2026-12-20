@@ -6,7 +6,7 @@
 
 ## Context
 
-The `/implement` skill runs a `spec → ux-brief → Compose code + @Preview → reviewer wave` cycle for UI features. Two layers of UI conformance currently have no agent-readable visual artefact:
+The `$implement` skill runs a `spec → ux-brief → Compose code + @Preview → reviewer wave` cycle for UI features. Two layers of UI conformance currently have no agent-readable visual artefact:
 
 - **Visual identity** locked in [`adr-visual-identity.md`](adr-visual-identity.md) + [`ui-style-guide.md`](../ui-style-guide.md) — palette, typography, iconography, spacing, shapes. `review-design-system` enforces these statically against code (token usage, M3 ban, Tabler-only icons), but cannot see whether the result on screen actually expresses them (wrong colour token chosen, density off by feel).
 - **Per-feature UX brief** — `review-ux-conformance` reads copy / states / accessibility off the source, but visual drift between code and brief is human-only to catch.
@@ -33,7 +33,7 @@ The parent living doc for this subsystem is [`testing.md`](../testing.md); the "
 |---|---|
 | Renders `@Preview` from `commonMain` source sets | Tether's UI is `commonMain`-first; a renderer that only sees Android-source previews would require authoring duplicates and contradict the architecture invariant. |
 | Reads `composeResources` from `commonMain` | All strings and assets live there; a renderer that can't resolve them produces blank or broken PNGs that the vision reviewer would flag as drift. |
-| Headless (no emulator / simulator) | The renderer runs inside the `/implement` reviewer wave; spinning an emulator per cycle is incompatible with the orchestrator's latency budget. |
+| Headless (no emulator / simulator) | The renderer runs inside the `$implement` reviewer wave; spinning an emulator per cycle is incompatible with the orchestrator's latency budget. |
 | Auto-discovery of previews | One generic test must rendering every preview; per-preview boilerplate guarantees gaps. |
 | Tooling maturity for the chosen target | A flaky renderer in the agent loop turns into intermittent `review-visual` failures with no recourse. |
 | Cost of platform expansion later | Apple-side preview rendering is out of scope today, but the choice should not preclude adding a second platform renderer if a viable tool appears. |
@@ -76,11 +76,11 @@ Costs: re-implements ComposablePreviewScanner badly. The scanner's value is `Cla
 
 **Choose Roborazzi + ComposablePreviewScanner on the Android target via Robolectric (Option 1).** Roborazzi's recent releases (through `1.63.0`) have actively addressed KMP-plugin layout, AGP 9.0 compatibility, and isolation of Android-specific code from non-Android KMP consumers (`1.58.0`), confirming the tool's trajectory toward the configuration Tether needs. ComposablePreviewScanner `0.8.0+` paired with Compose Multiplatform `1.10.0-beta02+` is the supported path for discovering `commonMain` previews; this is the explicit upstream-documented combination, not a workaround.
 
-The canonical visual artefact for the agent cycle is the **Android-rendered version of a `commonMain` preview**. Apple-side and Desktop-side rendering remain out of scope; if a Tether screen behaves visually identically across targets (which is the design intent — Compose Multiplatform with a shared theme), the Android render is a sufficient witness for `review-visual`. Real per-platform appearance is verified by `/smoke-test`.
+The canonical visual artefact for the agent cycle is the **Android-rendered version of a `commonMain` preview**. Apple-side and Desktop-side rendering remain out of scope; if a Tether screen behaves visually identically across targets (which is the design intent — Compose Multiplatform with a shared theme), the Android render is a sufficient witness for `review-visual`. Real per-platform appearance is verified by `$smoke-test`.
 
 ## Costs accepted
 
-1. **Renders are Android-flavoured.** Previews resolve via Android classloading, Android `composeResources`, and Robolectric's Android-runtime fakes. Visual deltas that exist only on iOS / macOS / Desktop (Apple system font, platform-specific spacing) are not caught by this renderer. Mitigation: `/smoke-test` covers real per-platform appearance; visual drift between the *brief and code* is the agent loop's target, not platform-rendering parity.
+1. **Renders are Android-flavoured.** Previews resolve via Android classloading, Android `composeResources`, and Robolectric's Android-runtime fakes. Visual deltas that exist only on iOS / macOS / Desktop (Apple system font, platform-specific spacing) are not caught by this renderer. Mitigation: `$smoke-test` covers real per-platform appearance; visual drift between the *brief and code* is the agent loop's target, not platform-rendering parity.
 2. **Robolectric × Compose × Roborazzi version coupling.** These three have flaked together historically. Tether pins all three explicitly in `composeApp/build.gradle.kts` and bumps as a set, not piecemeal.
 3. **Previews that reference Apple-only `actual` symbols cannot be rendered.** This is structural — the Android-target classpath has no Apple `actual`s. Mitigation: previews target stateless `XxxContent(state, callbacks)` composables (issue convention), which by construction take no platform-specific dependency.
 5. **Preview fixtures and private `@Preview` composables ship in release artifacts.** ComposablePreviewScanner discovers previews via classpath reflection, which requires them to be present on the production classpath — moving them to a test-only source set makes them undiscoverable. R8 may or may not strip private previews depending on retention rules. If binary footprint becomes load-bearing, ProGuard keep-out rules will be needed.
@@ -101,4 +101,4 @@ The canonical visual artefact for the agent cycle is the **Android-rendered vers
 - [Compose Preview Screenshot Testing (Android)](https://developer.android.com/studio/preview/compose-screenshot-testing) — first-party plugin, `0.0.1-alpha15+`, AGP `9.0+`; documented as Android-only, no KMP support.
 - [cashapp/paparazzi#2175](https://github.com/cashapp/paparazzi/issues/2175) — `composeResources` from `commonMain` unresolved as of 2026-05.
 - Parent living doc: [`testing.md`](../testing.md) — "Screenshot tests" section.
-- Sibling skill/agent contracts touched by the implementation: [`.claude/skills/implement/SKILL.md`](../../../.claude/skills/implement/SKILL.md), [`.claude/skills/code-review/SKILL.md`](../../../.claude/skills/code-review/SKILL.md), [`.claude/agents/review-visual.md`](../../../.claude/agents/review-visual.md) (the latter created by #127).
+- Sibling skill/agent contracts touched by the implementation: [`.agents/skills/implement/SKILL.md`](../../../.agents/skills/implement/SKILL.md), [`.agents/skills/code-review/SKILL.md`](../../../.agents/skills/code-review/SKILL.md), [`.codex/agents/review-visual.toml`](../../../.codex/agents/review-visual.toml) (the latter created by #127).

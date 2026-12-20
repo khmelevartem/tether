@@ -1,6 +1,6 @@
 # Long-lived artifacts — writing discipline
 
-Rules for everything that outlives the task that birthed it: `CLAUDE.md`, `docs/`, `.claude/skills/**`, `.claude/agents/**`, `.claude/commands/**`, KDoc, inline comments, error messages.
+Rules for everything that outlives the task that birthed it: `AGENTS.md`, `docs/`, `.agents/**`, `.codex/**`, KDoc, inline comments, error messages.
 
 These rules complement [`README.md` §Writing style](README.md#writing-style-for-these-guides) and apply to all long-lived prose, not only engineering guides.
 

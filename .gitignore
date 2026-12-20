@@ -17,6 +17,8 @@ captures
 !*.xcworkspace/contents.xcworkspacedata
 **/xcshareddata/WorkspaceSettings.xcsettings
 node_modules/
-.claude/scheduled_tasks.lock
+/.claude/worktrees/
+/.claude/settings.local.json
+/.codex/worktrees/
 scripts/.run-all/
 .obsidian

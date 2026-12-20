@@ -8,7 +8,7 @@ configuration affecting targets).
 This list is for verifying **specific things we've already been bitten by**.
 The general "by the spirit" platform audit — surfacing the platform assumptions
 a change embeds and where they may not hold — sits in
-[review-platform.md](../../.claude/agents/review-platform.md) and runs first.
+[review-platform.toml](../../.codex/agents/review-platform.toml) and runs first.
 A clean checklist here does not imply a clean platform pass.
 
 ## Checklist
