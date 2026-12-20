@@ -84,7 +84,7 @@ DeviceListScreen is owned by [device-list/ux-brief.md](../device-list/ux-brief.m
 - Tap pending-outbound banner [Cancel button]: clears pending selection, dismisses the banner. No confirm dialog. Available in both default and busy-peer banner variants.
 - Tap PeerCard body when pending outbound exists and the peer is Idle: initiates send to that peer. On any platform: first shows LargeSelectionConfirmDialog if threshold exceeded, then transitions card to Active outbound.
 - Tap PeerCard body when pending outbound exists and the peer is busy (Active outbound / Active inbound / Connection paused / reconnecting): no card-state change; pending selection preserved; banner switches to (or re-asserts) the busy-peer variant naming this peer. Tapping the busy card's own [Cancel button] (the in-card transfer cancel) is unaffected and still cancels the in-flight transfer per PeerCard.
-- Tap PeerCard body when pending outbound exists and the peer is in a terminal state (Sent / Received / Error / Cancelled): no card-state change; pending selection preserved; banner switches to (or re-asserts) the terminal-display variant naming this peer. The card's in-place affordances ([Dismiss ×], [Retry] on Error, [Show details →], Received-state deep-link via the card body's Received-specific tap target) continue to work; only the "tap the empty card body to start a new send" semantics are suppressed while a terminal state is on display. Tapping [Dismiss ×] returns the card to Idle and the banner to default copy; the next tap on the card then initiates the send.
+- Tapping the body of a terminal card keeps the selection and shows the terminal-display banner. Open, Show details, Dismiss and sender-side Retry remain available. Dismiss returns the card to Idle. The next tap starts the pending send.
 - Tap PeerCard body when no pending outbound exists: on Android/iOS, opens the picker-mode chooser sheet. On macOS/Desktop, opens system file dialog. (This extends device-list's "tap reachable PeerCard → file-send flow" hand-off.)
 - All other PeerCard interactions: handled within the card itself (see PeerCard below).
 
@@ -179,29 +179,21 @@ Triggered when the underlying connection drops without a graceful end (neither s
 
 #### 6. Received (inbound complete)
 
-Replaces any inline inbound card after a successful inbound transfer completes. Persistent — does not self-dismiss.
+Keep the sender's name, [Dismiss ×] and the receipt visible until dismissal. Use the actual number saved, even when the transfer stopped early. Append the reason from the copy list for partial receipts.
 
-- Peer name.
-- Brief success affirmation, then the progress bar settles fully filled.
-- Copy: "Received \<N\> files from \<peer\> — tap to open".
-- A [Show details →] button navigates to TransferDetailsScreen for the per-file breakdown (every file shown Done).
-- Tapping the card body attempts an OS deep-link to the saved folder.
-  - If deep-link succeeds: leaves Tether / opens the OS file location.
-  - If deep-link fails: an **inline hint appears within the same card** (no new screen):
-    - iOS: "Open Files → On My iPhone → Tether"
-    - Android: "Open Files app → Downloads → Tether"
-    - macOS: "Open Finder → Downloads → Tether"
-    - Desktop JVM: "Open file manager → Downloads → Tether"
-  - The hint persists until [Dismiss × button] is tapped, which clears the Received state and returns the card to Idle. The hint has no separate dismiss affordance.
-- [Dismiss ×] affordance in the trailing corner (explicit button, labeled with × icon; semantic label: "Dismiss received notification from \<peer\>").
+**Open actions** ([Android, iOS and Desktop mockups](received.html)). Place the action beside [Show details →]. Keep both reachable when a send is pending or the peer goes offline.
 
-**Partial-completion variant (transfer cancelled mid-batch, or connection-lost recovery):** card still enters Received for the files that DID arrive.
+| Saved items | Card action | Destination |
+|---|---|---|
+| None | Show details only | Transfer outcome |
+| One file | Open file | System viewer for the saved file |
+| Several files | Open folder | Their common save folder, including nested folders |
+| Only media moved to Photos | Open Photos | Photos library |
+| Both Files and Photos | Show details only | Individual actions in the list |
 
-- Copy when sender cancelled: "Received \<X\> files from \<peer\> — sender cancelled."
-- Copy when receiver cancelled: "Received \<X\> files from \<peer\> — you cancelled."
-- Copy when connection lost: "Received \<X\> files from \<peer\> — connection lost."
-- [Dismiss ×] affordance present.
-- A [Show details →] button navigates to TransferDetailsScreen for the per-file outcome breakdown.
+Use the destination recorded at save time, including any renamed file. Keep the receipt on return. A cancelled system chooser leaves the receipt unchanged. If opening fails, show the error below the action with the actual location. Announce it once and clear it on success or dismissal.
+
+**Completion notification.** For a completed transfer with at least one saved file, show “Tether” and the receipt text, including any partial result. A tap performs that transfer's card action, even if another transfer has since arrived. If opening fails, surface the same hint in Tether. Use the Android transfer service, an iOS local notification or the Desktop system tray. Follow the [permissions strategy](../system/permissions/spec.md). If notifications are denied or unavailable, keep the full in-app receipt.
 
 #### 7. Sent (outbound complete)
 
@@ -228,10 +220,10 @@ Persistent — does not self-dismiss.
 - Peer name.
 - Error indicator (illustration distinct from the progress and searching states).
 - Error copy (see error matrix below).
-- [Retry button] and [Dismiss × button] in trailing area. [Retry button] is disabled (grayed, not hidden) when the peer is offline.
-- A [Show details →] button navigates to TransferDetailsScreen for the per-file outcome breakdown (rows show their final status, even if every row is Failed).
+- [Dismiss × button] on both sides. Only senders see [Retry], disabled while the peer is offline.
+- [Show details →] opens the per-file outcome even if every file failed.
 
-**Error matrix:**
+**Sender error matrix**
 
 | Trigger | Copy on card | [Retry button] re-sends | Retry available? |
 |---|---|---|---|
@@ -259,14 +251,13 @@ Brief inline state. Persistent — does not self-dismiss.
 
 - Tap card body (Idle): initiates send flow (see DeviceListScreen interactions).
 - Tap card body (Active outbound / Active inbound / Connection paused / reconnecting): inert for card state. If pending outbound exists, surfaces the pending-outbound banner's busy-peer variant (see DeviceListScreen § Banners and § Interactions); pending selection preserved verbatim.
-- Tap card body (Sent / Cancelled / Error) when pending outbound exists: inert for card state — the terminal layout stays put with all its affordances ([Dismiss ×], [Retry] on Error, [Show details →]) reachable. The pending-outbound banner switches to (or re-asserts) the terminal-display variant naming this peer; pending selection preserved verbatim. Card returns to Idle only when the user taps [Dismiss ×], at which point the banner reverts to default copy and the next card-body tap initiates the send.
-- Tap card body (Received) when pending outbound exists: the Received-state deep-link-tap behaviour wins — tap attempts the OS deep-link to the saved folder (per Received state above). The card stays in Received; pending selection is preserved verbatim; the pending-outbound banner shows the terminal-display variant naming this peer to remind the user the pending send is still queued. Dismissing the Received state via [Dismiss ×] returns the card to Idle and the banner to default copy; the next card-body tap then initiates the send.
+- Tap card body (Sent / Received / Cancelled / Error) when pending outbound exists: inert for card state — the terminal layout stays put with all its affordances ([Dismiss ×], [Retry] on sender Error, [Show details →]) reachable. The pending-outbound banner switches to (or re-asserts) the terminal-display variant naming this peer; pending selection preserved verbatim. Card returns to Idle only when the user taps [Dismiss ×], at which point the banner reverts to default copy and the next card-body tap initiates the send.
 - Tap chevron `▾` (Idle collapsed): expands card to Idle (expanded).
 - Tap chevron `▴` (Idle expanded): collapses card.
 - Tap per-peer auto-send toggle (Idle expanded): flips preference immediately (no confirm dialog — preference is local to this peer).
 - Tap [i] info icon (Idle expanded): shows tooltip / popover.
 - Tap [Cancel button] (Active outbound or Active inbound): immediately cancels transfer. No confirm dialog. Both sides stop.
-- Tap card body (Received state): attempts OS deep-link. May show inline hint on failure.
+- Tap the open button on a Received card to open its saved content. Tapping elsewhere on the card preserves the receipt.
 - Tap [Dismiss × button] (Received / Sent / Error / Cancelled): clears that state; card returns to Idle.
 - Tap [Retry button] (Error, enabled): re-initiates transfer to peer with only un-received files. Card returns to Active outbound state.
 - Tap [Retry button] (Error, disabled): no action (button is non-interactive; grayed).
@@ -285,14 +276,10 @@ Brief inline state. Persistent — does not self-dismiss.
 - "\<N\> files skipped"
 - "Cancel" (button label on Active states)
 - "Reconnecting to \<peer\>… (\<countdown\>s)"
-- "Received \<N\> files from \<peer\> — tap to open"
-- "Received \<X\> files from \<peer\> — sender cancelled." (partial-completion, sender cancelled)
-- "Received \<X\> files from \<peer\> — you cancelled." (partial-completion, receiver cancelled)
-- "Received \<X\> files from \<peer\> — connection lost." (partial-completion, connection lost)
-- "Open Files → On My iPhone → Tether" (iOS deep-link failure hint)
-- "Open Files app → Downloads → Tether" (Android deep-link failure hint)
-- "Open Finder → Downloads → Tether" (macOS deep-link failure hint)
-- "Open file manager → Downloads → Tether" (Desktop JVM deep-link failure hint)
+- "Received 1 file from \<peer\>" / "Received \<N\> files from \<peer\>"
+- Partial receipt suffix according to cause — " — sender cancelled.", " — you cancelled.", " — connection lost.", " — some files couldn't be read." or " — some files couldn't be saved."
+- "Open file" / "Open folder" / "Open Photos"
+- "Couldn't open the file." / "Couldn't open the folder." / "Couldn't open Photos." Follow with the location below.
 - "Sent \<N\> files to \<peer\>"
 - "Sent \<X\> of \<Y\> files to \<peer\> (transfer was cancelled)"
 - "Sent \<X\> of \<Y\> files to \<peer\> (connection lost)"
@@ -307,10 +294,10 @@ Brief inline state. Persistent — does not self-dismiss.
 
 **Per-platform deltas.**
 
-- Android: [Cancel button] and [Dismiss × button] hit targets meet Android minimum touch-target size. Deep-link failure hint uses Android-specific path copy.
-- iOS: deep-link failure hint: "Open Files → On My iPhone → Tether". iOS suspension state: when OS suspends Tether mid-inbound transfer, on next foreground the card shows a special variant of Error with copy: "Transfer from \<peer\> was interrupted. Ask \<peer\> to send again." — a [Dismiss × button] is the only affordance (no [Retry button] since the receiver cannot retry; sender must re-initiate).
-- macOS: [i] info icon uses a popover (hover or click) instead of a tooltip. Deep-link failure hint uses macOS Finder copy.
-- Desktop JVM: [i] info icon uses a hover tooltip. Deep-link failure hint uses platform-appropriate file manager copy.
+- Android: "Files → Downloads → Tether" for the default folder. For a chosen folder, show its display name. Keep storage identifiers out of the hint.
+- iOS: "Files → On My iPhone → Tether" for documents or "Check your Photos library." for media moved to Photos. iOS suspension state: when OS suspends Tether mid-inbound transfer, on next foreground the card shows a special variant of Error with copy: "Transfer from \<peer\> was interrupted. Ask \<peer\> to send again." — a [Dismiss × button] is the only affordance (no [Retry button] since the receiver cannot retry; sender must re-initiate).
+- macOS: [i] info icon uses a popover (hover or click) instead of a tooltip. Show "Finder → \<saved folder\>" on open failure.
+- Desktop JVM: [i] info icon uses a hover tooltip. Show "File Explorer → \<saved folder\>" on Windows or "File manager → \<saved folder\>" on Linux.
 
 **Accessibility.**
 
@@ -328,7 +315,7 @@ Brief inline state. Persistent — does not self-dismiss.
 - Searching indicator `contentDescription` in reconnecting state: "Reconnecting to peer".
 - [Cancel button] semantic label: "Cancel transfer to \<peer\>" or "Cancel incoming transfer from \<peer\>".
 - Reconnecting state: assertive live-region announcement: "Connection lost. Reconnecting to \<peer\>…".
-- Received state card body (when tappable): role is `button`; semantic label: "Open files received from \<peer\>".
+- Received action: button labelled "Open \<filename\>", "Open folder for files from \<peer\>" or "Open Photos".
 - [Dismiss × button] semantic label: "Dismiss received notification from \<peer\>" / "Dismiss sent notification to \<peer\>" / "Dismiss error for \<peer\>" / "Dismiss cancelled transfer for \<peer\>".
 - [Retry button] semantic label (enabled): "Retry sending to \<peer\>".
 - [Retry button] semantic label (disabled): "Retry not available — \<peer\> is offline".
@@ -336,7 +323,7 @@ Brief inline state. Persistent — does not self-dismiss.
 - Skip-count badge: "\<N\> files skipped so far".
 - Speed label: "Transfer speed: \<value\>".
 - Filename label: "Currently sending: \<filename\>" or "Currently receiving: \<filename\>".
-- Keyboard focus order within card (Desktop/macOS): peer name → status → chevron → (if expanded: toggle → [i] icon) → [Cancel button] (if active) → [Show details →] (if present) → [Retry button] (if error, enabled) → [Dismiss × button] (if dismissible).
+- Keyboard focus order within card (Desktop/macOS): peer name → status → chevron → (if expanded: toggle → [i] icon) → [Cancel button] (if active) → [Open action] (if available) → [Show details →] (if present) → [Retry button] (if error, enabled) → [Dismiss × button] (if dismissible).
 
 ---
 
@@ -471,7 +458,7 @@ Each row is a single component with a stable layout across all statuses:
 - Trailing slot: the **status indicator** (one of):
   - **Queued** — clock glyph; muted tone. Sender-side: small [× button] adjacent (skip this file before it starts).
   - **In progress** — small inline progress bar or ring; shows live byte progress for the active file. Only one file is in this state at any moment per transfer direction. Sender-side: small [× button] adjacent (stop this file; sender moves on to next queued file).
-  - **Done** — checkmark glyph in success tone.
+  - **Done** — checkmark. Received files also have [Open file] and [Open folder] actions. Media moved to Photos has [Open Photos] only.
   - **Failed (sender)** — error glyph; the row also becomes the [Retry button] (the row's trailing area is tappable) with helper text inline when retry is unavailable ("\<peer\> is offline"). When the file is in Failed because the user cancelled it (per-row [× button]), the inline helper reads "Cancelled by you" instead of an error reason; [Retry] remains available.
   - **Failed (receiver)** — error glyph only; no retry affordance (receiver cannot initiate). No per-row cancel on the receiver in MVP (see Open UX questions).
   - **Retrying** — sub-state of in-progress, triggered by per-row or [Retry all →] action; visually identical to In progress.
@@ -486,7 +473,7 @@ Each row is a single component with a stable layout across all statuses:
 
 **Interactions.**
 
-- Tap a row with Done status: attempts OS deep-link to that file. Fallback to inline hint within the row if deep-link fails (same platform-specific copy as PeerCard).
+- On each received Done row, [Open file] opens that saved file and [Open folder] opens its immediate parent, even for nested folders. These actions work as soon as the file is saved, including during a batch. Keep any [open failure hint](#6-received-inbound-complete) in the affected row. A failed or unfinished row has no open actions.
 - Tap a row with Failed status (sender side, peer reachable): re-initiates transfer of that single file. The row's trailing indicator transitions Failed → In progress (Retrying sub-state). On success the indicator becomes Done; on failure it returns to Failed with the new error inline.
 - Tap a row with Failed status when peer is offline: no-op. Inline helper visible: "\<peer\> is offline."
 - Tap a row with Queued or In progress status (the row body, not the trailing × button): no action — row body is not interactive in these statuses.
@@ -517,8 +504,8 @@ Each row is a single component with a stable layout across all statuses:
 
 - On screen entry, focus moves to the first list item (or loading indicator).
 - Back affordance semantic label: "Back to device list".
-- File row is a single focusable element across all statuses (position stable; only the screen-reader status description changes as status evolves — focus and surrounding context do not move).
-- File row, status Done: role `button`; semantic label "\<filename\>, \<size\>, received. Activate to open in file manager."
+- Keep focus on the same row when its status changes. On Desktop, Tab visits the row actions in reading order. Enter or Space activates the focused action.
+- Announce "\<filename\>, \<size\>, received", then separate buttons "Open \<filename\>" and "Open folder containing \<filename\>", or "Open Photos".
 - File row, status In progress: role `text`; status description "in progress, \<percent\> percent".
 - File row, status Queued: role `text`; status description "queued".
 - File row, status Failed (sender, peer reachable): role `button`; semantic label "\<filename\>, not sent. Activate to retry.".
@@ -608,7 +595,7 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
    **macOS/Desktop:** System file dialog opens directly. User selects files.
 4. If selection exceeds threshold (>500 files OR >2 GB): LargeSelectionConfirmDialog appears. User taps [Send button].
 5. PeerCard transitions to Active outbound. Progress bar advances. Filename, progress copy ("X.X MB of Y.Y MB"), and speed update live. Receiver's same PeerCard transitions to Active inbound.
-6. Transfer completes. Success affirmation plays. Sender's PeerCard transitions to Sent state: "Sent \<N\> files to \<peer\>". Receiver's PeerCard transitions to Received state: "Received \<N\> files from \<peer\> — tap to open". Both states persist until dismissed.
+6. The sender sees Sent and the receiver sees [Received](#6-received-inbound-complete). Both cards persist until dismissed.
 
 ### Flow 2 — Share-sheet entry, already paired
 
@@ -624,7 +611,7 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
 2. User taps target PeerCard body. That PeerCard is currently in Active outbound, Active inbound, or Connection paused / reconnecting (a transfer with that peer is already in flight).
 3. No card-state change. Pending selection stays held verbatim. The pending-outbound banner switches to its busy-peer variant: "\<peer\> is busy with another transfer. Your \<N\> files (\<size\>) are still ready — tap \<peer\> again when it's done, or pick a different device." The banner's content change is announced (assertive live region); keyboard focus stays on the PeerCard.
 4. From here, the user has three deterministic paths back:
-   - **Wait for the busy peer.** When the in-flight transfer reaches a terminal state (Sent / Received / Error / Cancelled — including post-Reconnecting Error), the PeerCard sits in that terminal state — it does NOT return to Idle on its own. The pending-outbound banner switches from the busy-peer variant to the terminal-display variant: "\<peer\>'s last transfer is still showing. Tap × on \<peer\>'s card to dismiss it, then tap \<peer\> again — or pick a different device." The user taps [Dismiss ×] on that PeerCard; the card returns to Idle and the banner reverts to default copy. The user taps the same PeerCard body again — now Idle — and the original pending-outbound flow proceeds from Flow 2 step 4 (LargeSelectionConfirmDialog if threshold exceeded, else card transitions to Active outbound). The user MAY instead choose to inspect the terminal state first ([Show details →], the Received-state OS deep-link, or [Retry] on Error); those affordances stay reachable while pending is held, and the pending selection is preserved verbatim throughout.
+   - **Wait for the busy peer.** When the in-flight transfer reaches a terminal state (Sent / Received / Error / Cancelled — including post-Reconnecting Error), the PeerCard sits in that terminal state — it does NOT return to Idle on its own. The pending-outbound banner switches from the busy-peer variant to the terminal-display variant: "\<peer\>'s last transfer is still showing. Tap × on \<peer\>'s card to dismiss it, then tap \<peer\> again — or pick a different device." The user taps [Dismiss ×] on that PeerCard; the card returns to Idle and the banner reverts to default copy. The user taps the same PeerCard body again — now Idle — and the original pending-outbound flow proceeds from Flow 2 step 4 (LargeSelectionConfirmDialog if threshold exceeded, else card transitions to Active outbound). The user can inspect the result first. Show details, Open and sender-side Retry preserve the pending selection.
    - **Pick a different idle peer.** User taps any other Idle PeerCard. The pending-outbound banner is dismissed and the send proceeds against the newly-chosen peer per Flow 2 step 4.
    - **Abandon the send.** User taps [Cancel button] on the banner. Pending selection cleared, banner dismissed; busy peer's transfer is unaffected.
 
@@ -704,7 +691,7 @@ The drop is accepted at the window root — on any screen, not only DeviceListSc
 1. A transfer is in any non-Idle state (Active outbound, Active inbound, Sent, Received, Cancelled, Error). PeerCard shows [Show details →] button.
 2. User taps [Show details →] → TransferDetailsScreen opens. In active states, the screen renders in in-progress mode; in terminal states, the appropriate terminal layout.
 3. Flat list renders in OS-picker order; each row carries a status indicator (Queued / In progress / Done / Failed). Aggregate strip above the list summarises counts. Row positions stay stable as statuses evolve.
-4. User taps a Done row → OS deep-link to that file; fallback to inline hint if deep-link fails.
+4. On a completed inbound row, the user opens a file or its folder. If the OS cannot open it, the row shows where to find it.
 5. In-progress mode (sender-side per-file cancel): user taps [× button] on a Queued or In progress row → that single file is cancelled and becomes Failed with "Cancelled by you"; transfer continues with remaining files. Aggregate strip recomputes.
 6. In-progress mode (whole-transfer cancel): user taps [Cancel transfer button] in the top bar → transfer cancels immediately; screen transitions in-place to the appropriate terminal layout (no navigation away).
 7. Sender-side: user taps a Failed row → that file is re-sent; row's status transitions Failed → In progress → Done (or back to Failed). [Retry all →] CTA re-sends every Failed file at once. Row positions remain stable.
@@ -715,7 +702,7 @@ The drop is accepted at the window root — on any screen, not only DeviceListSc
 1. The save-to-Photos toggle is On (default). An inbound transfer carrying ≥1 photo or video completes on iOS. Each received file first lands in Files (`On My iPhone → Tether/`) as the holding location.
 2. For the photos and videos in the batch, Tether saves them to the Photos library. Because add-to-Photos access has not been requested before, iOS's own add-to-Photos prompt appears.
 3. On the prompt:
-   - **Granted:** the photos and videos are saved to Photos; once each save is confirmed, that file is removed from Files so the media lives only in the gallery. The PeerCard's Received state and its [Show details →] breakdown are unchanged — there is no separate "saved to Photos" surface; the move is silent.
+   - **Granted:** each confirmed move removes the file from Files. Its action changes to [Open Photos].
    - **Denied:** nothing is saved to Photos; the media stays in Files. No blocking error and no per-transfer alert — the Received state completes normally. The toggle stays On reflecting the user's intent. The denied-permission recovery surface is tracked with the deferred Photos-permission UX.
 4. After a grant, subsequent inbound media is moved to Photos silently with no further prompt. After a denial, subsequent inbound media silently stays in Files; Tether does not re-prompt (iOS does not re-show the add-to-Photos prompt once decided) and does not nag. A photo or video whose Photos save fails for any other reason (e.g. unsupported codec) also stays in Files — it is never lost. Non-media files in any batch always stay in Files regardless of the toggle or the permission outcome.
 
@@ -746,7 +733,7 @@ The **picker-mode chooser sheet** is a bottom-sheet modal overlaid on DeviceList
 ### Android
 
 - Receive-side runs in a foreground service which holds an existing wake-lock (see `docs/knowledge/android-fgs.md`). FGS also exempts the app from Doze; sockets survive screen-off.
-- Sender-side: covered by engineering verification under #195.
+- Sender-side: covered by engineering verification under #304.
 
 ### iOS
 
@@ -786,7 +773,7 @@ The **picker-mode chooser sheet** is a bottom-sheet modal overlaid on DeviceList
 18. **Per-row retry affordance** — on TransferDetailsScreen, a Failed row (sender-side) is itself tappable to retry that single file; row stays in place, trailing status indicator transitions Failed → In progress → Done (or back to Failed). Disabled (non-tappable, with inline helper "\<peer\> is offline") when peer is offline.
 19. **Per-row cancel button** — [× button] adjacent to the trailing status indicator on Queued and In progress rows (sender-side only). Tap cancels that single file; row transitions to Failed with the inline helper "Cancelled by you"; [Retry] remains available.
 20. **Retry-all-failed CTA** — [Retry all →] button below the aggregate strip on TransferDetailsScreen when ≥1 Failed row exists; sender-side only.
-21. **Deep-link failure hint** — inline platform-specific copy that appears within PeerCard Received state (or within a TransferDetailsScreen file row) when the OS deep-link to the saved folder fails.
+21. **Open action and failure hint** — the receipt and individual saved rows show where to find a file if opening fails.
 22. **macOS/Desktop window-close transfer warning** — sheet attached to the window when the user closes Tether mid-transfer.
 23. **Settings save-location row** — editable (with system folder picker disclosure) on Android/macOS/Desktop; read-only with explanatory caption on iOS.
 24. **Settings large-selection warning toggle** — toggle in SettingsSection — File Transfer; On by default; re-enables LargeSelectionConfirmDialog after "Don't show again" suppression.
@@ -802,12 +789,12 @@ These are non-blocking unless noted. None gate the current implementation unless
 
 2. **Mobile picker unification — the "two taps" gap.** The picker-mode chooser sheet adds one tap to the vision's "two taps to send" on Android and iOS, caused by OS constraints (the OS file/folder pickers do not support mixing folder and multi-file selection in a single picker session). Revisit once OS support evolves or an in-app picker becomes viable.
 
-3. **iOS deep-link to Files app reliability.** The inline hint in PeerCard Received state ("Open Files → On My iPhone → Tether") is a static instruction when the deep-link fails. If the deep-link proves unreliable in practice, a more guided in-app flow may be needed. Monitor failure rate post-launch.
+3. **iOS folder access.** Would guided navigation in Files help users who cannot open a folder from Tether?
 
-4. **Receiver-cancel copy symmetry.** Flow 7 uses "Received \<X\> files from \<peer\> — you cancelled." for the receiver's own Received partial-completion state. An alternative is "…— transfer ended early." which is less accusatory. Confirm preferred framing before implementation.
+4. **Receiver cancellation.** Do users understand how many files they kept when cancelling a batch?
 
 5. **Edit pending files.** When a pending outbound exists, a future enhancement is to allow adding/removing files from the pending selection before tapping a peer. Deferred — not in MVP scope.
 
-6. **Sender-side wake-lock parity (engineering).** Each platform holds the strongest sleep-prevention mechanism available for the duration of a transfer: Android — FGS covers receive-side, send-side adds screen-keep-on + partial wake-lock; iOS — auto-lock idle-timer suppression (foreground only); macOS — OS sleep-prevention assertion (both directions); Windows — execution-state assertion (send); Linux — inhibit interface (send; best-effort on non-systemd). Engineering verification and implementation tracking is owned by #195.
+6. **Sender-side wake-lock parity (engineering).** Each platform holds the strongest sleep-prevention mechanism available for the duration of a transfer: Android — FGS covers receive-side, send-side adds screen-keep-on + partial wake-lock; iOS — auto-lock idle-timer suppression (foreground only); macOS — OS sleep-prevention assertion (both directions); Windows — execution-state assertion (send); Linux — inhibit interface (send; best-effort on non-systemd). Engineering verification and implementation tracking is owned by #304.
 
 7. **Receiver-side per-file cancel.** Sender-side per-file cancel is in scope for MVP (× on Queued / In progress rows of TransferDetailsScreen). Receiver-side equivalent — letting the receiver skip an incoming file mid-batch — requires a protocol signal back to the sender ("skip this file, continue") and is out of MVP scope. The receiver still has the whole-transfer Cancel button on PeerCard and on TransferDetailsScreen.

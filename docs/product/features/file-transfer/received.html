@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Opening received files · Tether</title>
+<style>
+@font-face { font-family: Inter; src: url(../../../../composeApp/src/commonMain/composeResources/font/Inter-Variable.ttf) }
+:root {
+  --surface:#fbfaf7; --raised:white; --border:#e8e5de; --text:#1a1a1f;
+  --muted:#6b6b73; --accent:#2f7d6b; --error:#b4423a;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --surface:#15171a; --raised:#1e2125; --border:#2a2e33; --text:#ececee;
+    --muted:#9a9da3; --accent:#3fa08a; --error:#e26a60;
+  }
+}
+body { margin:32px auto; padding:0 16px; max-width:1216px; background:var(--surface); color:var(--text); font:400 13px/20px Inter, sans-serif }
+h1,h2,h3,p { margin:0 }
+h1 { font:600 20px/28px Inter, sans-serif; letter-spacing:-.02em }
+h2,strong { font:600 16px/24px Inter, sans-serif; letter-spacing:-.02em }
+h2 { border-bottom:2px solid var(--accent); padding-bottom:12px }
+h3 { font:inherit; color:var(--muted); margin:24px 0 8px }
+main { display:grid; grid-template-columns:1fr 1fr 1.4fr; gap:24px; margin-top:32px }
+@media (max-width:1024px) { main { grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)) } }
+article { border:1px solid var(--border); border-radius:10px; background:var(--raised); padding:12px 16px }
+header,footer,.file { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap }
+header { margin-bottom:8px }
+footer { margin-top:8px; justify-content:flex-start; gap:16px }
+b { color:var(--accent); font-weight:600; display:inline-flex; align-items:center; min-height:48px }
+small { color:var(--muted); font:inherit }
+.file { margin-top:12px; padding-top:8px; border-top:1px solid var(--border) }
+.size { font:600 13px/20px Inter,sans-serif; font-variant-numeric:tabular-nums; color:var(--muted) }
+.error { color:var(--error) }
+.hint { color:var(--muted); margin-top:8px }
+</style>
+<h1>Opening received files</h1>
+<p class="hint">Tether · Receipt, file actions and notification tap targets</p>
+<main>
+<section>
+  <h2>Android</h2>
+  <h3>One saved file</h3>
+  <article>
+    <header><strong>Studio Mac</strong><small>✕</small></header>
+    <p>Received 1 file from Studio Mac</p>
+    <footer><b>Open file</b><b>Show details →</b></footer>
+  </article>
+  <h3>Details · No viewer available</h3>
+  <article>
+    <strong>Studio Mac</strong>
+    <p>Received 1 of 1 file</p>
+    <div class="file"><div>Floor plan.dwg<div class="size">2.4 MB</div></div>✓</div>
+    <footer><b>Open file</b><b>Open folder</b></footer>
+    <p class="error">Couldn't open the file.</p>
+    <p>Files → Downloads → Tether</p>
+  </article>
+  <h3>Android notification</h3>
+  <article><header><strong>Tether</strong><small>now</small></header>Received 1 file from Studio Mac</article>
+  <p class="hint">Tap → Open file</p>
+</section>
+<section>
+  <h2>iOS</h2>
+  <h3>Files and Photos</h3>
+  <article>
+    <header><strong>Home PC</strong><small>✕</small></header>
+    <p>Received 2 files from Home PC</p>
+    <footer><b>Show details →</b></footer>
+  </article>
+  <h3>Details · Separate destinations</h3>
+  <article>
+    <strong>Home PC</strong>
+    <p>Received 2 of 2 files</p>
+    <div class="file"><div>Itinerary.pdf<div class="size">184 KB</div></div>✓</div>
+    <footer><b>Open file</b><b>Open folder</b></footer>
+    <p class="error">Couldn't open the folder.</p>
+    <p>Files → On My iPhone → Tether</p>
+    <div class="file"><div>Lake.jpg<div class="size">3.1 MB</div></div>✓</div>
+    <footer><b>Open Photos</b></footer>
+  </article>
+  <h3>Local notification</h3>
+  <article><header><strong>Tether</strong><small>now</small></header>Received 2 files from Home PC</article>
+  <p class="hint">Tap → Show details in Tether</p>
+</section>
+<section>
+  <h2>Desktop</h2>
+  <h3>Multiple files · Partial receipt</h3>
+  <article>
+    <header><strong>Mira’s phone</strong><small>✕</small></header>
+    <p>Received 2 files from Mira’s phone — sender cancelled.</p>
+    <footer><b>Open folder</b><b>Show details →</b></footer>
+    <p class="error">Couldn't open the folder.</p>
+    <p>Finder → Downloads → Tether</p>
+  </article>
+  <h3>Details · Two files ready</h3>
+  <article>
+    <strong>Mira’s phone</strong>
+    <p>Received 2 of 3 files</p>
+    <div class="file"><div>✓ Coast.jpg<div class="size">3.1 MB</div></div><b>Open file</b><b>Open folder</b></div>
+    <div class="file"><div>✓ Ferry.jpg<div class="size">2.8 MB</div></div><b>Open file</b><b>Open folder</b></div>
+    <div class="file">Sunset.mov<small>Transfer cancelled</small></div>
+  </article>
+  <h3>Tray notification</h3>
+  <article><header><strong>Tether</strong><small>now</small></header>Received 2 files from Mira’s phone — sender cancelled.</article>
+  <p class="hint">Click → Open folder</p>
+</section>
+</main>
+</html>
