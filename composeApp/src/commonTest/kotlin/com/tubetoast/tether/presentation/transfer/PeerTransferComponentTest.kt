@@ -22,7 +22,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -71,7 +70,6 @@ class PeerTransferComponentTest {
         val engine = PeerTransferEngine(
             peer = peer.id,
             batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannel),
-            inboundEvents = MutableSharedFlow(),
             scope = scope,
             peerPreferencesStore = FakePeerPreferencesStore(),
         )
@@ -261,7 +259,6 @@ class PeerTransferComponentTest {
         val engine = PeerTransferEngine(
             peer = peer.id,
             batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannel),
-            inboundEvents = MutableSharedFlow(),
             scope = backgroundScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
         )
@@ -336,7 +333,6 @@ class PeerTransferComponentTest {
         val engine = PeerTransferEngine(
             peer = peer.id,
             batchSenderFactory = fakeBatchSender(),
-            inboundEvents = MutableSharedFlow(),
             scope = backgroundScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
         )
@@ -489,7 +485,6 @@ class PeerTransferComponentTest {
                 PeerTransferEngine(
                     peer = id,
                     batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannel),
-                    inboundEvents = MutableSharedFlow(),
                     scope = engineScope,
                     peerPreferencesStore = FakePeerPreferencesStore(),
                 )

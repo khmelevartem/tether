@@ -8,7 +8,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.test.runTest
@@ -32,7 +31,6 @@ class PeerTransferEngineRegistryTest {
                 PeerTransferEngine(
                     peer = peer,
                     batchSenderFactory = fakeBatchSender(),
-                    inboundEvents = MutableSharedFlow(),
                     scope = engineScope,
                     peerPreferencesStore = FakePeerPreferencesStore(),
                 )
@@ -80,7 +78,6 @@ class PeerTransferEngineRegistryTest {
                 PeerTransferEngine(
                     peer = peer,
                     batchSenderFactory = fakeBatchSender(),
-                    inboundEvents = MutableSharedFlow(),
                     scope = engineScope,
                     peerPreferencesStore = FakePeerPreferencesStore(),
                 )

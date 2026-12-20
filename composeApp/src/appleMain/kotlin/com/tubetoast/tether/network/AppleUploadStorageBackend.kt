@@ -83,12 +83,12 @@ internal class AppleUploadStorageBackend(
         throw IOException("FileServer: could not create placeholder '$path'")
     }
 
-    override suspend fun writeBody(body: ByteReadChannel, destination: String): Long {
+    override suspend fun writeBody(body: ByteReadChannel, destination: String, onProgress: OnWrite): Long {
         val file = fopen(destination, "wb")
             ?: throw IOException("FileServer: could not open '$destination' for writing")
         var total = 0L
         try {
-            streamUploadBody(body) { buffer, n ->
+            streamUploadBody(body, onProgress) { buffer, n ->
                 buffer.usePinned { pinned ->
                     // POSIX: short fwrite return signals an I/O error (disk full, quota, etc.).
                     // Without the check the upload would silently truncate while responding 200 OK.

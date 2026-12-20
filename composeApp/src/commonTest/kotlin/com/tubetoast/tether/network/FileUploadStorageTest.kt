@@ -45,7 +45,7 @@ class FileUploadStorageTest {
             return result
         }
 
-        override suspend fun writeBody(body: ByteReadChannel, destination: String): Long = 0L
+        override suspend fun writeBody(body: ByteReadChannel, destination: String, onProgress: OnWrite): Long = 0L
     }
 
     @Test

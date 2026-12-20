@@ -36,14 +36,14 @@ internal class AndroidMediaStoreUploadStorage(
         return UploadHandle(destination = uri.toString(), createdDirs = emptyList())
     }
 
-    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle): Long {
+    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long {
         val uri = Uri.parse(handle.destination)
         val stream = openOutput(uri)
             ?: error("MediaStore: failed to open OutputStream for $uri")
         var bytesWritten = 0L
         withContext(Dispatchers.IO) {
             stream.use { output ->
-                streamUploadBody(body) { buffer, length ->
+                streamUploadBody(body, onProgress) { buffer, length ->
                     output.write(buffer, 0, length)
                     bytesWritten += length
                 }

@@ -1,11 +1,19 @@
 package com.tubetoast.tether.network
 
+import com.tubetoast.tether.discovery.DiscoveredDevicesStore
 import com.tubetoast.tether.preferences.TempDataStore
+import com.tubetoast.tether.protocol.Device
+import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.security.DefaultTrustedDeviceStore
 import com.tubetoast.tether.security.DeviceKeyPair
 import com.tubetoast.tether.transfer.DefaultTransferActivityTracker
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
+import com.tubetoast.tether.transfer.PartialOutcome
+import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
+import com.tubetoast.tether.transfer.PeerTransferState
+import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.transfer.TransferActivityTracker
+import com.tubetoast.tether.transfer.fakePeerTransferEngineRegistry
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
@@ -38,6 +46,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration.Companion.milliseconds
@@ -63,6 +72,8 @@ class FileServerTest {
     private fun newServer(
         downloadsDir: File? = null,
         tracker: TransferActivityTracker = NoOpTransferActivityTracker,
+        registry: PeerTransferEngineRegistry? = null,
+        discovered: DiscoveredDevicesStore? = null,
     ): FileServer {
         val configDir = Files.createTempDirectory("tether-fs-test-keys").toFile().also(cleanupPaths::add)
         val temp = TempDataStore().also { cleanupTempStores += it }
@@ -79,9 +90,62 @@ class FileServerTest {
             trustedDeviceStore = DefaultTrustedDeviceStore(temp.dataStore),
             deviceKeyPair = DeviceKeyPair(configDir),
             tracker = tracker,
+            registry = registry,
+            discoveredDevicesStore = discovered,
         )
         startedServer = server
         return server
+    }
+
+    @Test
+    fun `framed uploads reach separate same-host cards before observation and retain committed paths`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val discovered = DiscoveredDevicesStore()
+        val first = "ab".repeat(32)
+        val second = "cd".repeat(32)
+        for (fingerprint in listOf(first, second)) {
+            discovered.upsert(Device(fingerprint.take(2), "127.0.0.1", 9100, fingerprint))
+        }
+        val url = "http://localhost:${newServer(registry = registry, discovered = discovered).start()}"
+        try {
+            HttpClient(CIO).use { client ->
+                runBlocking {
+                    suspend fun post(sender: String, path: String, bytes: ByteArray = byteArrayOf()) {
+                        val response = client.post("$url/$path") {
+                            header("X-Tether-Fingerprint", sender)
+                            setBody(bytes)
+                        }
+                        assertEquals(HttpStatusCode.OK, response.status)
+                    }
+                    post(first, "transfer-begin?totalFiles=3&totalBytes=12")
+                    post(second, "transfer-begin?totalFiles=1")
+                    discovered.removeByFingerprint(first)
+                    post(first, "upload?name=first.txt", byteArrayOf(1, 2))
+                    post(second, "upload?name=empty.txt")
+                    post(second, "transfer-end?sentFiles=1&cancelled=false")
+                    val firstCard = registry.engineFor(PeerIdentity(first)).state
+                    val secondCard = registry.engineFor(PeerIdentity(second)).state
+                    val active = assertIs<PeerTransferState.ActiveInbound>(firstCard.value)
+                    assertEquals(2L, active.receivedBytes)
+                    assertEquals(12L, active.totalBytes)
+                    val received = assertIs<PeerTransferState.Received>(secondCard.value)
+                    assertEquals(1, received.received)
+                    assertEquals(0L, received.perFile.single().size)
+                    post(first, "upload?name=first.txt", byteArrayOf(3))
+                    post(first, "transfer-end?sentFiles=2&cancelled=false")
+                    val partial = assertIs<PeerTransferState.Received>(firstCard.value)
+                    assertEquals(2, partial.received)
+                    assertEquals(3, partial.total)
+                    assertEquals(PartialOutcome.FilesUnreadable(1), partial.partialReason)
+                    val paths = partial.perFile.map { checkNotNull(assertIs<PerFileStatus.Done>(it).savedPath) }
+                    assertContentEquals(byteArrayOf(1, 2), File(paths[0]).readBytes())
+                    assertContentEquals(byteArrayOf(3), File(paths[1]).readBytes())
+                }
+            }
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test
@@ -343,7 +407,7 @@ class FileServerTest {
                     createdDirs = emptyList(),
                 )
 
-            override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle): Long {
+            override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long {
                 val dest = File(handle.destination)
                 val bytes = body.toInputStream().readBytes()
                 dest.writeBytes(bytes)

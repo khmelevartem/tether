@@ -32,6 +32,7 @@ import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.ConnectionMonitor
 import com.tubetoast.tether.transfer.DefaultTransferActivityTracker
 import com.tubetoast.tether.transfer.FilePicker
+import com.tubetoast.tether.transfer.InboundUpdates
 import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
@@ -102,6 +103,8 @@ abstract class AppContainer {
         )
     }
 
+    open val inboundUpdates: InboundUpdates by lazy { InboundUpdates() }
+
     open val peerTransferEngineRegistry: PeerTransferEngineRegistry by lazy {
         PeerTransferEngineRegistry(
             appScope = appScope,
@@ -109,7 +112,7 @@ abstract class AppContainer {
                 PeerTransferEngine(
                     peer = peer,
                     batchSenderFactory = { batchSenderFactory(peer) },
-                    // TODO(#195): wire real ReceiveEvent source when Receiver UI lands
+                    inboundUpdates = inboundUpdates,
                     reconnectionTimeout = ReconnectionTimeout.DEFAULT,
                     scope = engineScope,
                     peerPreferencesStore = peerPreferencesStore,

@@ -9,7 +9,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -41,7 +40,6 @@ class AutoSendDispatcherTest {
                 PeerTransferEngine(
                     peer = peer,
                     batchSenderFactory = fakeBatchSender(),
-                    inboundEvents = MutableSharedFlow(),
                     scope = engineScope,
                     peerPreferencesStore = store,
                 )
@@ -126,7 +124,6 @@ class AutoSendDispatcherTest {
                 PeerTransferEngine(
                     peer = peer,
                     batchSenderFactory = fakeBatchSender(),
-                    inboundEvents = MutableSharedFlow(),
                     scope = scope,
                     peerPreferencesStore = store,
                 )

@@ -56,8 +56,8 @@ internal class PhotosUploadStorageDecorator(
     override fun resolveDestination(relativePath: String): UploadHandle =
         delegate.resolveDestination(relativePath)
 
-    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle): Long =
-        delegate.writeBody(body, handle)
+    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long =
+        delegate.writeBody(body, handle, onProgress)
 
     override fun commit(handle: UploadHandle) {
         delegate.commit(handle)

@@ -60,6 +60,7 @@ open class AppleAppContainer(
             trustedDeviceStore = trustedDeviceStore,
             deviceKeyPair = deviceKeyPair,
             tracker = transferActivityTracker,
+            registry = peerTransferEngineRegistry,
             deviceIdentityStore = deviceIdentityStore,
             discoveredDevicesStore = discoveredDevicesStore,
         )
