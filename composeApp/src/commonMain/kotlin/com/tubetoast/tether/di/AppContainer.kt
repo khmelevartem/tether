@@ -37,6 +37,7 @@ import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PendingFilesRepository
+import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.ReconnectionTimeout
 import com.tubetoast.tether.transfer.RegistryActiveTransfers
 import com.tubetoast.tether.transfer.TransferActivityTracker
@@ -72,6 +73,7 @@ abstract class AppContainer {
 
     open val peerConflictRelay: PeerConflictRelay by lazy { PeerConflictRelay() }
 
+    abstract val receivedFiles: ReceivedFiles
     abstract val filePicker: FilePicker
 
     open val connectionMonitor: ConnectionMonitor = NoOpConnectionMonitor
@@ -152,6 +154,7 @@ abstract class AppContainer {
             pendingFilesRepository = pendingFilesRepository,
             peerConflictRelay = peerConflictRelay,
             filePicker = filePicker,
+            receivedFiles = receivedFiles,
             fileTransferPreferences = fileTransferPreferences,
             nameStore = nameStore,
             transferActivityTracker = transferActivityTracker,

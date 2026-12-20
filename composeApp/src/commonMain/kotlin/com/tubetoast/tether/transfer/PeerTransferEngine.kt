@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -294,6 +295,23 @@ class PeerTransferEngine(
         }
     }
 
+    internal suspend fun movedToPhotos(file: PerFileStatus.Done) = inboundLock.withLock {
+        fun List<PerFileStatus>.moved() = map { if (it === file) file.copy(inPhotos = true) else it }
+        val state = _state.updateAndGet { current ->
+            when (current) {
+                is PeerTransferState.ActiveInbound -> current.copy(perFile = current.perFile.moved())
+                is PeerTransferState.Received -> current.copy(perFile = current.perFile.moved())
+                is PeerTransferState.Error -> current.copy(perFile = current.perFile.moved())
+                is PeerTransferState.Reconnecting -> {
+                    val active = current.inboundSnapshot() ?: return@updateAndGet current
+                    current.copy(snapshotBeforeDrop = active.copy(perFile = active.perFile.moved()))
+                }
+                else -> current
+            }
+        }
+        inboundUpdates.publish(InboundUpdate(peer, ReceiveEvent.MovedToPhotos(file), state))
+    }
+
     private suspend fun applyInbound(event: ReceiveEvent) {
         val current = _state.value
         val active = current.inboundSnapshot()
@@ -376,7 +394,7 @@ class PeerTransferEngine(
         val finished = if (pending == null) perFile else perFile.dropLast(1)
         val completedBytes = receivedBytes - (pending?.bytesDone ?: 0L)
         return when (event) {
-            is ReceiveEvent.Started -> this
+            is ReceiveEvent.Started, is ReceiveEvent.MovedToPhotos -> this
             is ReceiveEvent.Progress -> copy(
                 currentFile = event.name,
                 currentIndex = finished.size.coerceAtMost(totalFiles - 1),
@@ -387,7 +405,7 @@ class PeerTransferEngine(
             is ReceiveEvent.FileCompleted -> copy(
                 currentIndex = (finished.size + 1).coerceAtMost(totalFiles - 1),
                 receivedBytes = completedBytes + event.bytes,
-                perFile = finished + PerFileStatus.Done(event.name, event.bytes, event.savedPath),
+                perFile = finished + event.file,
             )
             ReceiveEvent.ReceiverCancelled -> PeerTransferState.Received(
                 received = finished.count { it is PerFileStatus.Done },

@@ -21,6 +21,13 @@ sealed interface ReceiveEvent {
         val name: String,
         val savedPath: String,
         val bytes: Long,
+        val savedFolders: List<String> = emptyList(),
+    ) : ReceiveEvent {
+        val file = PerFileStatus.Done(name, bytes, savedPath, savedFolders = savedFolders)
+    }
+
+    data class MovedToPhotos(
+        val file: PerFileStatus.Done,
     ) : ReceiveEvent
 
     data class BatchCompleted(

@@ -15,6 +15,8 @@ import java.io.File
 
 /** Selecting a [DesktopPlatform] is the only OS branch in the codebase. */
 internal sealed interface DesktopPlatform {
+    val fileManagerName: String
+
     fun guiFilePicker(windowHolder: WindowHolder): FilePicker
 
     fun mdnsDelegate(store: DiscoveredDevicesStore, identity: DeviceIdentityStore): DeviceDiscovery
@@ -22,6 +24,8 @@ internal sealed interface DesktopPlatform {
     fun preferencesDir(userHome: String): File
 
     object MacOs : DesktopPlatform {
+        override val fileManagerName = "Finder"
+
         override fun guiFilePicker(windowHolder: WindowHolder): FilePicker = MacFilePicker(windowHolder)
 
         // JmDNS can't see external Wi-Fi peers on macOS; Bonjour talks to the system DNS-SD daemon.
@@ -32,6 +36,8 @@ internal sealed interface DesktopPlatform {
     }
 
     object Windows : DesktopPlatform {
+        override val fileManagerName = "File Explorer"
+
         override fun guiFilePicker(windowHolder: WindowHolder): FilePicker = WindowsFilePicker(windowHolder)
 
         override fun mdnsDelegate(store: DiscoveredDevicesStore, identity: DeviceIdentityStore): DeviceDiscovery =
@@ -42,6 +48,8 @@ internal sealed interface DesktopPlatform {
     }
 
     object Linux : DesktopPlatform {
+        override val fileManagerName = "File manager"
+
         override fun guiFilePicker(windowHolder: WindowHolder): FilePicker = LinuxFilePicker(windowHolder)
 
         override fun mdnsDelegate(store: DiscoveredDevicesStore, identity: DeviceIdentityStore): DeviceDiscovery =

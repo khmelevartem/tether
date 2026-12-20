@@ -2,8 +2,8 @@ package com.tubetoast.tether.presentation.transfer
 
 import com.tubetoast.tether.transfer.PeerTransferState
 
-fun aggregateStripCopy(sent: Int, total: Int, failed: Int): String {
-    val base = "$sent of $total sent"
+fun aggregateStripCopy(sent: Int, total: Int, failed: Int, isSenderSide: Boolean = true): String {
+    val base = if (isSenderSide) "$sent of $total sent" else "$sent of $total received"
     return if (failed > 0) "$base · $failed failed" else base
 }
 
@@ -18,7 +18,7 @@ fun detailsSubtitleCopy(state: PeerTransferState, peerName: String): String = wh
     is PeerTransferState.Sent ->
         "Sent ${state.sent} of ${state.total} files"
     is PeerTransferState.Received ->
-        "Received ${state.received} of ${state.total} files"
+        "Received ${state.received} of ${state.total} ${if (state.total == 1) "file" else "files"}"
     is PeerTransferState.Cancelled ->
         "Cancelled"
     is PeerTransferState.Error ->

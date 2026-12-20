@@ -37,6 +37,13 @@ class TransferDetailsCopyTest {
     }
 
     @Test
+    fun receivedCountUsesInboundLanguage() {
+        val transfer = PeerTransferState.Received(1, 1, emptyList(), null)
+        assertEquals("Received 1 of 1 file", detailsSubtitleCopy(transfer, "peer"))
+        assertEquals("1 of 2 received", aggregateStripCopy(1, 2, 0, isSenderSide = false))
+    }
+
+    @Test
     fun aggregateStripNoFailed() {
         val result = aggregateStripCopy(sent = 5, total = 8, failed = 0)
         assertEquals("5 of 8 sent", result)

@@ -147,33 +147,26 @@ object TransferPreviewFixtures {
         partialReason = PartialOutcome.FilesUnreadable(2),
     )
 
+    val savedFile = PerFileStatus.Done("Coast.jpg", 3_145_728, "/Downloads/Tether/Coast.jpg")
+    val savedPhoto = savedFile.copy(inPhotos = true)
+    val openFailure = "Couldn't open the file.\nFiles → Downloads → Tether"
+    val receivedSingle = PeerTransferState.Received(1, 1, listOf(savedFile), null)
+    val receivedPhotos = receivedSingle.copy(perFile = listOf(savedPhoto))
     val receivedFull = PeerTransferState.Received(
-        received = 5,
-        total = 5,
-        perFile = emptyList(),
+        received = 2,
+        total = 2,
+        perFile = listOf(savedFile, PerFileStatus.Done("Notes.txt", 1024, "/Downloads/Tether/Notes.txt")),
         partialReason = null,
     )
-
-    val receivedPartialSenderCancelled = PeerTransferState.Received(
-        received = 3,
-        total = 5,
-        perFile = emptyList(),
-        partialReason = PartialOutcome.SenderCancelled,
-    )
-
+    val receivedMixed = receivedFull.copy(perFile = listOf(savedPhoto, receivedFull.perFile.last()))
+    val receivedPartialSenderCancelled = receivedFull.copy(total = 5, partialReason = PartialOutcome.SenderCancelled)
     val receivedPartialReceiverCancelled = PeerTransferState.Received(
-        received = 2,
+        received = 0,
         total = 5,
         perFile = emptyList(),
         partialReason = PartialOutcome.ReceiverCancelled,
     )
-
-    val receivedPartialConnectionLost = PeerTransferState.Received(
-        received = 3,
-        total = 5,
-        perFile = emptyList(),
-        partialReason = PartialOutcome.ConnectionLost,
-    )
+    val receivedPartialConnectionLost = receivedSingle.copy(total = 5, partialReason = PartialOutcome.ConnectionLost)
 
     val cancelledClean = PeerTransferState.Cancelled(
         sent = 0,

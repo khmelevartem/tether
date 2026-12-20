@@ -12,8 +12,12 @@ import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.transfer.FakeFilePicker
 import com.tubetoast.tether.transfer.FakeFileSource
+import com.tubetoast.tether.transfer.OpenTarget
+import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PickKind
+import com.tubetoast.tether.transfer.ReceiveEvent
+import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.toPeerIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +120,51 @@ class PeerListComponentTest {
                 .firstOrNull { it.peerId == deviceA.toPeerIdentity() },
         )
         assertNull(component.peerTransferComponent(deviceA.toPeerIdentity()))
+    }
+
+    @Test
+    fun `received files remain accessible after peer disappears until dismissal`() = runTest {
+        val flow = MutableStateFlow(listOf(deviceA))
+        lateinit var engine: PeerTransferEngine
+        val opened = mutableListOf<OpenTarget>()
+        val component = buildComponent(
+            flow = flow,
+            coroutineScope = backgroundScope,
+            onEngineCreated = { engine = it },
+            receivedFiles = ReceivedFiles {
+                opened += it
+                if (opened.size == 1) "Use Files" else null
+            },
+        )
+        runCurrent()
+        val row = component.state.value.rows
+            .single()
+        engine.handleInbound(ReceiveEvent.Started(1))
+        val saved = ReceiveEvent.FileCompleted("test.txt", "/Tether/test (1).txt", 27)
+        engine.handleInbound(saved)
+        engine.handleInbound(ReceiveEvent.BatchCompleted(1))
+        flow.value = emptyList()
+        runCurrent()
+        assertSame(
+            row,
+            component.state.value.rows
+                .single(),
+        )
+        assertFalse(row.peerState.isOnline)
+        val file = OpenTarget.File(saved.savedPath)
+        row.onOpenFiles(file)
+        runCurrent()
+        assertEquals("Use Files", row.peerState.openFailure?.hint)
+        row.onOpenFiles(file)
+        runCurrent()
+        assertEquals(listOf<OpenTarget>(file, file), opened)
+        assertNull(row.peerState.openFailure)
+        row.onDismiss()
+        runCurrent()
+        assertTrue(
+            component.state.value.rows
+                .isEmpty(),
+        )
     }
 
     @Test
@@ -330,6 +379,8 @@ class PeerListComponentTest {
         onDestroyContext: (String) -> Unit = {},
         isPickerModeChooserNeeded: Boolean = false,
         filePicker: FakeFilePicker = FakeFilePicker(result = emptyList()),
+        onEngineCreated: (PeerTransferEngine) -> Unit = {},
+        receivedFiles: ReceivedFiles = ReceivedFiles { null },
     ): PeerListComponent {
         val lifecycle = LifecycleRegistry()
         val context = DefaultComponentContext(lifecycle)
@@ -343,6 +394,8 @@ class PeerListComponentTest {
             peerTransferComponentFactory = fakePeerTransferComponentFactory(
                 coroutineScope = coroutineScope,
                 onDestroyContext = onDestroyContext,
+                onEngineCreated = onEngineCreated,
+                receivedFiles = receivedFiles,
                 filePicker = filePicker,
             ),
             bannersComponentFactory = fakeBannersComponentFactory(coroutineScope),

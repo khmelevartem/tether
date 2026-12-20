@@ -19,6 +19,7 @@ import com.tubetoast.tether.transfer.FakeFilePicker
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PendingFilesRepository
+import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.fakeBatchSender
 import com.tubetoast.tether.transfer.fakePeerTransferEngineRegistry
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +30,8 @@ internal fun fakePeerTransferComponentFactory(
     pendingFilesRepository: PendingFilesRepository = PendingFilesRepository(),
     filePicker: FakeFilePicker = FakeFilePicker(result = emptyList()),
     onShowDetails: (PeerIdentity) -> Unit = {},
+    onEngineCreated: (PeerTransferEngine) -> Unit = {},
+    receivedFiles: ReceivedFiles = ReceivedFiles { null },
 ): (ComponentContext, LifecycleRegistry, Peer, (PeerTransferComponent) -> Unit) -> PeerTransferComponent =
     { childCtx, childLifecycle, peer, onPeerChosen ->
         val wrappedLifecycle = object : LifecycleRegistry by childLifecycle {
@@ -43,6 +46,7 @@ internal fun fakePeerTransferComponentFactory(
             scope = coroutineScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
         )
+        onEngineCreated(engine)
         PeerTransferComponent(
             componentContext = childCtx,
             peer = peer,
@@ -53,6 +57,7 @@ internal fun fakePeerTransferComponentFactory(
             pendingFilesRepository = pendingFilesRepository,
             filePicker = filePicker,
             conflictRelay = PeerConflictRelay(),
+            receivedFiles = receivedFiles,
             fileTransferPreferences = FakeFileTransferPreferences(),
             onPeerChosen = onPeerChosen,
         )

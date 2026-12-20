@@ -233,6 +233,26 @@ class PeerTransferEngineTest {
     }
 
     @Test
+    fun `confirmed gallery moves update the receipt without affecting a new transfer at the same path`() = runTest {
+        val engine = buildEngine(scope = backgroundScope)
+        val photo = ReceiveEvent.FileCompleted("photo.jpg", "/photo.jpg", 5)
+        engine.handleInbound(ReceiveEvent.Started(1))
+        engine.handleInbound(photo)
+        engine.handleInbound(ReceiveEvent.BatchCompleted(1))
+        engine.movedToPhotos(photo.file)
+
+        fun action() = actionFor(
+            assertIs<PeerTransferState.Received>(engine.state.value).perFile.filterIsInstance<PerFileStatus.Done>(),
+        )
+        assertEquals(OpenTarget.Photos, action())
+        engine.handleInbound(ReceiveEvent.Started(1))
+        engine.handleInbound(photo.copy())
+        engine.handleInbound(ReceiveEvent.BatchCompleted(1))
+        engine.movedToPhotos(photo.file)
+        assertEquals(OpenTarget.File("/photo.jpg"), action())
+    }
+
+    @Test
     fun `inbound retries replace partial bytes and keep all committed paths after reconnect`() = runTest {
         val engine = buildEngine(scope = backgroundScope)
         engine.handleInbound(ReceiveEvent.Started(2, 100L))

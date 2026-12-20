@@ -18,6 +18,8 @@ import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.security.DeviceKeyPair
 import com.tubetoast.tether.transfer.FilePicker
 import com.tubetoast.tether.transfer.IosFilePicker
+import com.tubetoast.tether.transfer.IosReceivedFiles
+import com.tubetoast.tether.transfer.ReceivedFiles
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
@@ -77,6 +79,7 @@ open class AppleAppContainer(
 
     val iosViewControllerHolder = IosViewControllerHolder()
 
+    override val receivedFiles: ReceivedFiles by lazy { IosReceivedFiles(iosViewControllerHolder::topmostPresenter) }
     override val filePicker: FilePicker = IosFilePicker(
         viewControllerProvider = iosViewControllerHolder::topmostPresenter,
     )

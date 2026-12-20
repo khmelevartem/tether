@@ -19,6 +19,8 @@ sealed interface PerFileStatus {
         override val name: String,
         override val size: Long?,
         val savedPath: String? = null,
+        val inPhotos: Boolean = false,
+        val savedFolders: List<String> = emptyList(),
     ) : PerFileStatus
 
     data class Failed(
