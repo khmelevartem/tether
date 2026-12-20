@@ -12,17 +12,18 @@ import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.transfer.FakeFilePicker
 import com.tubetoast.tether.transfer.FakeFileSource
+import com.tubetoast.tether.transfer.InboundUpdates
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PendingFilesRepository
 import com.tubetoast.tether.transfer.PickKind
+import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.fakeBatchSender
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -70,8 +71,8 @@ class PeerTransferComponentTest {
         val context = DefaultComponentContext(lifecycle)
         val engine = PeerTransferEngine(
             peer = peer.id,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannel),
-            inboundEvents = MutableSharedFlow(),
             scope = scope,
             peerPreferencesStore = FakePeerPreferencesStore(),
         )
@@ -85,6 +86,7 @@ class PeerTransferComponentTest {
             pendingFilesRepository = pendingFilesRepository,
             filePicker = filePicker,
             conflictRelay = conflictRelay,
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = FakeFileTransferPreferences(),
             onPeerChosen = onPeerChosen,
         )
@@ -260,8 +262,8 @@ class PeerTransferComponentTest {
         lifecycle.resume()
         val engine = PeerTransferEngine(
             peer = peer.id,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannel),
-            inboundEvents = MutableSharedFlow(),
             scope = backgroundScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
         )
@@ -278,6 +280,7 @@ class PeerTransferComponentTest {
             pendingFilesRepository = repo,
             filePicker = picker,
             conflictRelay = relay,
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = FakeFileTransferPreferences(),
             onPeerChosen = {},
         )
@@ -335,8 +338,8 @@ class PeerTransferComponentTest {
         lifecycle.resume()
         val engine = PeerTransferEngine(
             peer = peer.id,
+            inboundUpdates = InboundUpdates(),
             batchSenderFactory = fakeBatchSender(),
-            inboundEvents = MutableSharedFlow(),
             scope = backgroundScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
         )
@@ -350,6 +353,7 @@ class PeerTransferComponentTest {
             pendingFilesRepository = repo,
             filePicker = picker,
             conflictRelay = PeerConflictRelay(),
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = prefs,
             onPeerChosen = {},
         )
@@ -488,8 +492,8 @@ class PeerTransferComponentTest {
             engineFactory = { id, engineScope ->
                 PeerTransferEngine(
                     peer = id,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannel),
-                    inboundEvents = MutableSharedFlow(),
                     scope = engineScope,
                     peerPreferencesStore = FakePeerPreferencesStore(),
                 )
@@ -508,6 +512,7 @@ class PeerTransferComponentTest {
             pendingFilesRepository = PendingFilesRepository(),
             filePicker = FakeFilePicker(result = emptyList()),
             conflictRelay = PeerConflictRelay(),
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = FakeFileTransferPreferences(),
             onPeerChosen = {},
         )
@@ -530,6 +535,7 @@ class PeerTransferComponentTest {
             pendingFilesRepository = PendingFilesRepository(),
             filePicker = FakeFilePicker(result = emptyList()),
             conflictRelay = PeerConflictRelay(),
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = FakeFileTransferPreferences(),
             onPeerChosen = {},
         )

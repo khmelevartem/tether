@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 interface FileTransferPreferences {
@@ -34,7 +35,13 @@ class DefaultFileTransferPreferences(
         dataStore.data.map { it[KEY_LARGE_SELECTION_WARNING] ?: true }
 
     override fun observeSaveLocation(): Flow<String> =
-        dataStore.data.map { it[KEY_SAVE_LOCATION] ?: defaultSaveLocation }
+        if (saveLocationWritable) {
+            dataStore.data.map {
+                it[KEY_SAVE_LOCATION] ?: defaultSaveLocation
+            }
+        } else {
+            flowOf(defaultSaveLocation)
+        }
 
     override suspend fun setLargeSelectionWarning(enabled: Boolean) {
         dataStore.edit { it[KEY_LARGE_SELECTION_WARNING] = enabled }

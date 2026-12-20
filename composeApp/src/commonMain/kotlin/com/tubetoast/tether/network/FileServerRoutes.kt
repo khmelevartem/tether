@@ -2,14 +2,21 @@ package com.tubetoast.tether.network
 
 import com.tubetoast.tether.discovery.DiscoveredDevicesStore
 import com.tubetoast.tether.identity.DeviceIdentityStore
+import com.tubetoast.tether.preferences.FileTransferPreferences
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PairRequest
 import com.tubetoast.tether.protocol.PairResponse
 import com.tubetoast.tether.protocol.PeerAnnouncement
+import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.security.TrustedDeviceStore
 import com.tubetoast.tether.security.deviceIdFromPublicKey
+import com.tubetoast.tether.transfer.FailureReason
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
+import com.tubetoast.tether.transfer.PeerTransferEngine
+import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
+import com.tubetoast.tether.transfer.ReceiveEvent
 import com.tubetoast.tether.transfer.TransferActivityTracker
+import com.tubetoast.tether.transfer.UploadAborted
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
@@ -25,12 +32,20 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.debug
 import ru.pocketbyte.kydra.log.error
 import ru.pocketbyte.kydra.log.info
+import ru.pocketbyte.kydra.log.warn
 import ru.pocketbyte.kydra.log.wrapper.withTag
+import kotlin.time.TimeSource
 
+internal const val FINGERPRINT_HEADER = "X-Tether-Fingerprint"
+private val fingerprintPattern = Regex("[0-9a-f]{64}")
 internal const val UPLOAD_BUFFER_SIZE = 64 * 1024
 
 internal fun dedupFilename(leafName: String, exists: (candidate: String) -> Boolean): String {
@@ -54,31 +69,45 @@ internal data class UploadHandle(
     val destination: String,
     /** Parent dirs created alongside this handle, ordered child→parent for deletion. */
     val createdDirs: List<String>,
+    val savedFolders: List<String> = emptyList(),
 )
+
+internal typealias OnWrite = suspend (bytesWritten: Long) -> Unit
 
 internal interface UploadStorage {
     fun ensureRoot()
 
     fun resolveDestination(relativePath: String): UploadHandle
 
-    suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle): Long
+    suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite = {}): Long
 
     /**
      * Called exactly once on the success path, after the route confirms the body is complete
      * and decides not to abort. Mutually exclusive with [abort] for a given handle. Default no-op.
      */
-    fun commit(handle: UploadHandle) = Unit
+    fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit = {}) = Unit
 
     fun abort(handle: UploadHandle)
 }
 
+internal class UploadDestinations(
+    private val preferences: FileTransferPreferences,
+    private val storageForLocation: (String) -> UploadStorage,
+) {
+    suspend fun currentLocation(): String = preferences.observeSaveLocation().first()
+
+    suspend fun storageFor(location: String?): UploadStorage = storageForLocation(location ?: currentLocation())
+}
+
 internal fun Application.installFileServerRoutes(
-    storage: UploadStorage,
+    defaultStorage: UploadStorage,
     trustedDeviceStore: TrustedDeviceStore,
     serverPublicKey: ByteArray,
     tracker: TransferActivityTracker = NoOpTransferActivityTracker,
     deviceIdentityStore: DeviceIdentityStore? = null,
     discoveredDevicesStore: DiscoveredDevicesStore? = null,
+    registry: PeerTransferEngineRegistry?,
+    destinations: UploadDestinations?,
 ) {
     install(ContentNegotiation) { json() }
     routing {
@@ -130,7 +159,63 @@ internal fun Application.installFileServerRoutes(
             }
             call.respond(HttpStatusCode.OK, PairResponse(publicKey = serverPublicKey))
         }
+        post("/transfer-begin") {
+            val fingerprint = call.request.headers[FINGERPRINT_HEADER]
+            val files = call.request.queryParameters["totalFiles"]?.toIntOrNull()
+            val rawBytes = call.request.queryParameters["totalBytes"]
+            val bytes = rawBytes?.toLongOrNull()
+            if (fingerprint == null ||
+                !fingerprintPattern.matches(fingerprint) ||
+                files == null ||
+                files <= 0 ||
+                (rawBytes != null && (bytes == null || bytes < 0))
+            ) {
+                log.warn { "rejected invalid transfer-begin" }
+                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_transfer_begin"))
+                return@post
+            }
+            val peer = PeerIdentity(fingerprint)
+            val receiver = registry?.existingEngine(peer) ?: discoveredDevicesStore?.nameFor(fingerprint)?.let {
+                registry?.engineFor(peer)
+            }
+            val begin = ReceiveEvent.Started(files, bytes, destinations?.currentLocation())
+            if (receiver?.handleInbound(begin) == false) {
+                log.warn { "Rejected transfer-begin for busy peer $fingerprint" }
+                call.respond(HttpStatusCode.Conflict, mapOf("error" to "peer_busy"))
+                return@post
+            }
+            log.info { "transfer-begin from $fingerprint — $files files, $bytes bytes" }
+            call.respond(HttpStatusCode.OK)
+        }
+        post("/transfer-end") {
+            val fingerprint = call.request.headers[FINGERPRINT_HEADER]
+            val sent = call.request.queryParameters["sentFiles"]?.toIntOrNull()
+            val cancelled = call.request.queryParameters["cancelled"]?.toBooleanStrictOrNull()
+            if (fingerprint == null ||
+                !fingerprintPattern.matches(fingerprint) ||
+                sent == null ||
+                sent < 0 ||
+                cancelled == null
+            ) {
+                log.warn { "rejected invalid transfer-end" }
+                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_transfer_end"))
+                return@post
+            }
+            val receiver = registry?.existingEngine(PeerIdentity(fingerprint))
+            if (receiver?.handleInbound(ReceiveEvent.BatchCompleted(sent, cancelled)) == false) {
+                call.respond(HttpStatusCode.Conflict, mapOf("error" to "receiver_cancelled"))
+                return@post
+            }
+            log.info { "transfer-end from $fingerprint — $sent files, cancelled=$cancelled" }
+            call.respond(HttpStatusCode.OK)
+        }
         post("/upload") {
+            val fingerprint = call.request.headers[FINGERPRINT_HEADER]
+            if (fingerprint != null && !fingerprintPattern.matches(fingerprint)) {
+                log.warn { "rejected invalid upload fingerprint" }
+                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_fingerprint"))
+                return@post
+            }
             val rawName = call.request.rawQueryParameters["name"]
             val relativePath = rawName?.let { PathSanitization.sanitizeRelativePath(it) }
             if (relativePath == null) {
@@ -141,26 +226,86 @@ internal fun Application.installFileServerRoutes(
                 )
                 return@post
             }
-            var uploadComplete = false
-            var handle: UploadHandle? = null
-            try {
-                val resolved = storage.resolveDestination(relativePath)
-                handle = resolved
-                tracker.withActiveTransfer {
-                    val body = call.receiveChannel()
-                    val bytesWritten = storage.writeBody(body, resolved)
-                    // Ktor closes the body channel silently when the client disconnects
-                    // mid-stream. closedCause covers exceptional close; the Content-Length
-                    // comparison covers clean close on incomplete bodies.
-                    body.closedCause?.let { throw it }
-                    val expected = call.request.contentLength()
-                    if (expected != null && bytesWritten < expected) {
-                        error("FileServer: incomplete upload — got $bytesWritten of $expected bytes")
+            val receiver = fingerprint?.let { registry?.existingEngine(PeerIdentity(it)) }
+            val expected = call.request.contentLength()
+
+            suspend fun upload(attempt: PeerTransferEngine.UploadAttempt?): String {
+                var committed = false
+                var lost = false
+                var abort: (() -> Unit)? = null
+                try {
+                    val storage = destinations?.storageFor(attempt?.saveLocation) ?: defaultStorage
+                    currentCoroutineContext().ensureActive()
+                    val resolved = storage.resolveDestination(relativePath)
+                    abort = { storage.abort(resolved) }
+                    currentCoroutineContext().ensureActive()
+                    tracker.withActiveTransfer {
+                        val body = call.receiveChannel()
+                        val started = TimeSource.Monotonic.markNow()
+                        var lastReport = 0L
+                        val bytesWritten = try {
+                            storage.writeBody(body, resolved) { bytes ->
+                                val elapsed = started.elapsedNow().inWholeMilliseconds
+                                if (attempt != null && elapsed - lastReport >= 100) {
+                                    lastReport = elapsed
+                                    val rate = (bytes * 1000.0 / elapsed).toLong()
+                                    attempt.progress(ReceiveEvent.Progress(relativePath, bytes, expected, rate))
+                                }
+                            }
+                        } catch (e: Exception) {
+                            lost = body.closedCause != null
+                            throw e
+                        }
+                        // CIO may close an interrupted body cleanly before Content-Length.
+                        lost = body.closedCause != null || (expected != null && bytesWritten < expected)
+                        body.closedCause?.let { throw it }
+                        if (lost) error("FileServer: incomplete upload — got $bytesWritten of $expected bytes")
+                        if (attempt == null) {
+                            storage.commit(resolved)
+                            committed = true
+                        } else {
+                            val event = ReceiveEvent.FileCompleted(
+                                relativePath,
+                                resolved.destination,
+                                bytesWritten,
+                                resolved.savedFolders,
+                            )
+                            attempt.commit(event) {
+                                storage.commit(resolved) { receiver?.movedToPhotos(event.file) }
+                                committed = true
+                            }
+                        }
+                        log.info {
+                            "received '$relativePath' from $fingerprint — $bytesWritten bytes → ${resolved.destination}"
+                        }
                     }
-                    storage.commit(resolved)
-                    uploadComplete = true
-                    log.info { "received '$relativePath' — $bytesWritten bytes → ${resolved.destination}" }
-                    call.respond(HttpStatusCode.OK, mapOf("savedPath" to resolved.destination))
+                    return resolved.destination
+                } catch (e: Exception) {
+                    if (attempt != null && !committed) {
+                        val failure = if (lost || e is CancellationException) {
+                            ReceiveEvent.ConnectionLost
+                        } else {
+                            ReceiveEvent.Failed(relativePath, FailureReason.ReceiverWriteFailed(500))
+                        }
+                        attempt.failed(failure)
+                    }
+                    throw e
+                } finally {
+                    if (!committed) abort?.invoke()
+                }
+            }
+
+            try {
+                val start = ReceiveEvent.Progress(relativePath, 0L, expected)
+                val path = receiver?.receiveUpload(start, ::upload) ?: upload(null)
+                call.respond(HttpStatusCode.OK, mapOf("savedPath" to path))
+            } catch (e: UploadAborted) {
+                if (e.receiverCancelled) {
+                    log.info { "upload cancelled for '$relativePath'" }
+                    call.respond(HttpStatusCode.Conflict, mapOf("error" to "receiver_cancelled"))
+                } else {
+                    log.warn { "upload expired for '$relativePath'" }
+                    call.respond(HttpStatusCode.RequestTimeout, mapOf("error" to "transfer_expired"))
                 }
             } catch (e: Exception) {
                 log.error { "upload failed for '$relativePath' — ${e.message ?: "unknown error"}" }
@@ -171,8 +316,6 @@ internal fun Application.installFileServerRoutes(
                     )
                 } catch (_: Exception) {
                 }
-            } finally {
-                if (!uploadComplete) handle?.let { storage.abort(it) }
             }
         }
     }
@@ -180,12 +323,18 @@ internal fun Application.installFileServerRoutes(
 
 internal suspend fun streamUploadBody(
     input: ByteReadChannel,
+    onProgress: OnWrite = {},
     write: (buffer: ByteArray, length: Int) -> Unit,
-) {
+): Long {
+    var bytes = 0L
     val buffer = ByteArray(UPLOAD_BUFFER_SIZE)
     while (!input.isClosedForRead) {
         val n = input.readAvailable(buffer, 0, buffer.size)
         if (n <= 0) break
+        currentCoroutineContext().ensureActive()
         write(buffer, n)
+        bytes += n
+        onProgress(bytes)
     }
+    return bytes
 }

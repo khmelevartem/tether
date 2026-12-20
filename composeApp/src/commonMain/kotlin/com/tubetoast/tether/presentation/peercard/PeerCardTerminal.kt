@@ -1,8 +1,8 @@
 package com.tubetoast.tether.presentation.peercard
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,13 +14,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.unit.dp
+import com.tubetoast.tether.presentation.transfer.OpenAction
+import com.tubetoast.tether.presentation.transfer.OpenButton
+import com.tubetoast.tether.presentation.transfer.OpenHint
+import com.tubetoast.tether.presentation.transfer.canRetry
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.TransferErrorReason
@@ -60,23 +64,15 @@ internal fun PeerCardSent(
     )
 }
 
-/**
- * @param deepLinkHint Platform-specific copy shown when the OS deep-link to the saved folder fails.
- *   Defaults to the Desktop JVM copy; per-platform wiring is deferred — see TODO below.
- * @param showDeepLinkHint Whether to render the hint. Defaults to false; set to true by the call
- *   site on deep-link failure once the OS deep-link mechanism is wired per platform.
- *   TODO(#195): per-platform OS deep-link attempt — if call fails, pass showDeepLinkHint = true
- *   so the platform-specific inline hint from UX brief §State 6 renders.
- */
 @Composable
 internal fun PeerCardReceived(
     state: PeerTransferState.Received,
+    openAction: OpenAction?,
     device: Device,
     callbacks: PeerCardCallbacks,
     modifier: Modifier = Modifier,
     isPaired: Boolean = false,
-    deepLinkHint: String = "Open file manager → Downloads → Tether",
-    showDeepLinkHint: Boolean = false,
+    openHint: String? = null,
 ) {
     val peerName = device.name
 
@@ -95,32 +91,20 @@ internal fun PeerCardReceived(
 
         BodyText(
             text = receivedCardCopy(state, device),
-            modifier = if (state.partialReason == null) {
-                Modifier
-                    .clickable { callbacks.onOpenFiles() }
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "Open files received from $peerName"
-                    }
-            } else {
-                Modifier
-            },
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
         )
-
-        if (showDeepLinkHint) {
-            LabelText(text = deepLinkHint)
-        }
-
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalArrangement = Arrangement.spacedBy(TetherTheme.spacing.lg, Alignment.End),
         ) {
+            if (openAction != null) OpenButton(openAction, callbacks.onOpenFiles)
             Button(
                 label = "Show details →",
                 onClick = callbacks.onShowDetails,
                 contentDescription = "Show transfer details for $peerName",
             )
         }
+        if (openHint != null) OpenHint(openHint)
     }
 }
 
@@ -156,7 +140,8 @@ internal fun PeerCardError(
 ) {
     val colors = TetherTheme.colors
     val peerName = device.name
-    val retryEnabled = isOnline && state.reason != TransferErrorReason.ReceiverSuspended
+    val canRetry = state.canRetry
+    val retryEnabled = isOnline && canRetry
     val retryDesc = if (retryEnabled) {
         "Retry sending to $peerName"
     } else {
@@ -177,8 +162,9 @@ internal fun PeerCardError(
         }
 
         BodyText(text = errorCardCopy(state, device), color = colors.error)
+        if (state.reason == TransferErrorReason.ReceiverSuspended) return@PeerCardShell
 
-        if (!isOnline && state.reason != TransferErrorReason.ReceiverSuspended) {
+        if (!isOnline && canRetry) {
             LabelText(text = "$peerName is offline")
         }
 
@@ -192,7 +178,7 @@ internal fun PeerCardError(
                 onClick = callbacks.onShowDetails,
                 contentDescription = "Show transfer details for $peerName",
             )
-            if (state.reason != TransferErrorReason.ReceiverSuspended) {
+            if (canRetry) {
                 Button(
                     label = "Retry",
                     onClick = callbacks.onRetryOutbound,
@@ -316,12 +302,50 @@ private fun PreviewSentPartialUnreadable(@PreviewParameter(Themes::class) dark: 
         )
     }
 
+@Preview(name = "PeerCardReceived — Mixed")
+@Composable
+private fun PreviewReceivedMixed(@PreviewParameter(Themes::class) dark: Boolean) =
+    PreviewSurface(darkTheme = dark) {
+        PeerCardReceived(
+            state = TransferPreviewFixtures.receivedMixed,
+            openAction = TransferPreviewFixtures.mixedActions.card,
+            device = TransferPreviewFixtures.device,
+            callbacks = previewCallbacks(),
+        )
+    }
+
+@Preview(name = "PeerCardReceived — SingleFailure")
+@Composable
+private fun PreviewReceivedSingleFailure(@PreviewParameter(Themes::class) dark: Boolean) =
+    PreviewSurface(darkTheme = dark) {
+        PeerCardReceived(
+            state = TransferPreviewFixtures.receivedSingle,
+            openAction = TransferPreviewFixtures.singleActions.card,
+            device = TransferPreviewFixtures.device,
+            openHint = TransferPreviewFixtures.openFailure,
+            callbacks = previewCallbacks(),
+        )
+    }
+
+@Preview(name = "PeerCardReceived — Photos")
+@Composable
+private fun PreviewReceivedPhotos(@PreviewParameter(Themes::class) dark: Boolean) =
+    PreviewSurface(darkTheme = dark) {
+        PeerCardReceived(
+            state = TransferPreviewFixtures.receivedPhotos,
+            openAction = TransferPreviewFixtures.photoActions.card,
+            device = TransferPreviewFixtures.device,
+            callbacks = previewCallbacks(),
+        )
+    }
+
 @Preview(name = "PeerCardReceived — full")
 @Composable
 private fun PreviewReceivedFull(@PreviewParameter(Themes::class) dark: Boolean) =
     PreviewSurface(darkTheme = dark) {
         PeerCardReceived(
             state = TransferPreviewFixtures.receivedFull,
+            openAction = TransferPreviewFixtures.folderActions.card,
             device = TransferPreviewFixtures.device,
             callbacks = previewCallbacks(),
         )
@@ -333,6 +357,7 @@ private fun PreviewReceivedPartialSenderCancelled(@PreviewParameter(Themes::clas
     PreviewSurface(darkTheme = dark) {
         PeerCardReceived(
             state = TransferPreviewFixtures.receivedPartialSenderCancelled,
+            openAction = TransferPreviewFixtures.folderActions.card,
             device = TransferPreviewFixtures.device,
             callbacks = previewCallbacks(),
         )
@@ -344,6 +369,7 @@ private fun PreviewReceivedPartialReceiverCancelled(@PreviewParameter(Themes::cl
     PreviewSurface(darkTheme = dark) {
         PeerCardReceived(
             state = TransferPreviewFixtures.receivedPartialReceiverCancelled,
+            openAction = null,
             device = TransferPreviewFixtures.device,
             callbacks = previewCallbacks(),
         )
@@ -355,6 +381,7 @@ private fun PreviewReceivedPartialConnectionLost(@PreviewParameter(Themes::class
     PreviewSurface(darkTheme = dark) {
         PeerCardReceived(
             state = TransferPreviewFixtures.receivedPartialConnectionLost,
+            openAction = TransferPreviewFixtures.singleActions.card,
             device = TransferPreviewFixtures.device,
             callbacks = previewCallbacks(),
         )

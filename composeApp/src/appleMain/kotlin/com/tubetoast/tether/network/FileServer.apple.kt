@@ -5,6 +5,7 @@ import com.tubetoast.tether.identity.DeviceIdentityStore
 import com.tubetoast.tether.security.DeviceKeyPair
 import com.tubetoast.tether.security.TrustedDeviceStore
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
+import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.TransferActivityTracker
 import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
@@ -27,6 +28,7 @@ actual class FileServer internal constructor(
     private val tracker: TransferActivityTracker = NoOpTransferActivityTracker,
     private val deviceIdentityStore: DeviceIdentityStore? = null,
     private val discoveredDevicesStore: DiscoveredDevicesStore? = null,
+    private val registry: PeerTransferEngineRegistry?,
 ) {
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
 
@@ -45,6 +47,8 @@ actual class FileServer internal constructor(
                     tracker,
                     deviceIdentityStore,
                     discoveredDevicesStore,
+                    registry,
+                    destinations = null,
                 )
             }.start(wait = false)
         } catch (e: Exception) {

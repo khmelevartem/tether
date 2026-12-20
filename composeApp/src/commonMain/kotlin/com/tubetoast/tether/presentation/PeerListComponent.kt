@@ -45,7 +45,13 @@ class PeerListComponent(
                 val previous = _state.value.rows.associateBy { it.peerId }
                 val newIds = peers.map { it.id }.toSet()
 
-                val evicted = previous.values.filter { it.peerId !in newIds }
+                val absent = previous.values.filter { it.peerId !in newIds }
+                val (receipts, evicted) = absent.partition { row ->
+                    row.retainOfflineReceipt {
+                        _state.update { it.copy(rows = it.rows - row) }
+                        row.destroyContext()
+                    }
+                }
                 evicted.forEach { it.destroyContext() }
                 if (pendingPickComponent in evicted) {
                     onChoosePickerMode(null)
@@ -60,7 +66,7 @@ class PeerListComponent(
                         createComponent(peer)
                     }
                 }
-                _state.update { it.copy(rows = newRows) }
+                _state.update { it.copy(rows = newRows + receipts) }
             }.launchIn(coroutineScope)
     }
 

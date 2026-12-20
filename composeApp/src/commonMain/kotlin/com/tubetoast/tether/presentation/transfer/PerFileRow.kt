@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,8 +18,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
@@ -28,6 +31,8 @@ import com.tubetoast.tether.transfer.ByteFormatting
 import com.tubetoast.tether.transfer.FailureReason
 import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.ui.designsystem.BodyText
+import com.tubetoast.tether.ui.designsystem.Button
+import com.tubetoast.tether.ui.designsystem.EllipsizedText
 import com.tubetoast.tether.ui.designsystem.LabelText
 import com.tubetoast.tether.ui.designsystem.NumericText
 import com.tubetoast.tether.ui.designsystem.ProgressBar
@@ -58,48 +63,35 @@ fun PerFileRow(
     peerName: String = "",
     isOnline: Boolean = true,
     identityColor: Color = Color.Unspecified,
+    openActions: List<OpenAction> = emptyList(),
+    onOpenFile: (PerFileStatus.Done, OpenAction) -> Unit = { _, _ -> },
+    openHint: String? = null,
 ) {
     val colors = TetherTheme.colors
     val spacing = TetherTheme.spacing
     val accent = if (identityColor != Color.Unspecified) identityColor else null
 
     val rowModifier = if (status is PerFileStatus.Failed && isSenderSide) {
-        val semanticLabel = failedRowSemanticLabel(status, peerName, isOnline)
         val peerOffline = status.reason is FailureReason.PeerUnreachable && !isOnline
-        if (peerOffline) {
-            modifier
-                .fillMaxWidth()
-                .height(RowHeight)
-                .tetherRowDecoration(leadingAccent = accent, bottomDivider = false)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = semanticLabel
-                }
-        } else {
-            modifier
-                .fillMaxWidth()
-                .height(RowHeight)
-                .tetherRowDecoration(leadingAccent = accent, bottomDivider = false)
-                .clickable(onClick = { onRetryFile(status.name) })
-                .semantics {
-                    role = Role.Button
-                    contentDescription = semanticLabel
-                }
-        }
+        modifier
+            .clickable(enabled = !peerOffline, onClick = { onRetryFile(status.name) })
+            .semantics {
+                role = Role.Button
+                contentDescription = failedRowSemanticLabel(status, peerName, isOnline)
+            }
     } else {
         modifier
-            .fillMaxWidth()
-            .height(RowHeight)
-            .tetherRowDecoration(leadingAccent = accent, bottomDivider = false)
     }
 
-    Row(
-        modifier = rowModifier,
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        modifier = rowModifier
+            .fillMaxWidth()
+            .tetherRowDecoration(leadingAccent = accent, bottomDivider = false),
     ) {
         Row(
             modifier = Modifier
-                .weight(1f)
+                .fillMaxWidth()
+                .height(RowHeight)
                 .padding(
                     start = if (accent != null) spacing.sm + RowAccentBarWidth else spacing.sm,
                     end = spacing.sm,
@@ -108,7 +100,7 @@ fun PerFileRow(
             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                BodyText(text = status.name, maxLines = 1)
+                EllipsizedText(text = status.name)
                 when (status) {
                     is PerFileStatus.InProgress -> ProgressBar(
                         progress = status.bytesDone.fractionOf(status.size) ?: 0f,
@@ -160,7 +152,7 @@ fun PerFileRow(
                     is PerFileStatus.Done -> StatusIcon(
                         icon = TablerIcons.Check,
                         tint = colors.accent,
-                        contentDescription = "Sent",
+                        contentDescription = if (isSenderSide) "Sent" else "Received",
                     )
                     is PerFileStatus.Failed -> StatusIcon(
                         icon = TablerIcons.AlertCircle,
@@ -170,7 +162,33 @@ fun PerFileRow(
                 }
             }
         }
+        if (status is PerFileStatus.Done && !isSenderSide) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(spacing.lg, Alignment.End),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.sm),
+            ) {
+                openActions.forEach { action -> OpenButton(action) { onOpenFile(status, it) } }
+            }
+            if (openHint != null) OpenHint(openHint, Modifier.padding(horizontal = spacing.sm))
+        }
     }
+}
+
+@Composable
+internal fun OpenButton(
+    action: OpenAction,
+    onOpen: (OpenAction) -> Unit,
+) {
+    Button(label = action.label, onClick = { onOpen(action) }, contentDescription = action.description)
+}
+
+@Composable
+internal fun OpenHint(hint: String, modifier: Modifier = Modifier) {
+    BodyText(
+        text = hint,
+        color = TetherTheme.colors.error,
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+    )
 }
 
 @Composable

@@ -1,6 +1,8 @@
 package com.tubetoast.tether.preferences
 
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.test.runTest
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -55,10 +57,13 @@ class FileTransferPreferencesTest {
     }
 
     @Test
-    fun `setSaveLocation when writable emits new value`() = runTest {
-        val p = writablePrefs()
-        p.setSaveLocation("/new/path")
-        assertEquals("/new/path", p.observeSaveLocation().first())
+    fun `selected location survives a store restart while fixed locations ignore it`() = runTest {
+        writablePrefs().setSaveLocation("/new/path")
+        temp.scope.coroutineContext.job
+            .cancelAndJoin()
+        temp = TempDataStore(temp.file)
+        assertEquals("/new/path", writablePrefs().observeSaveLocation().first())
+        assertEquals(defaultLocation, readOnlyPrefs().observeSaveLocation().first())
     }
 
     @Test

@@ -4,6 +4,7 @@ import com.tubetoast.tether.util.IoDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -24,6 +25,12 @@ class ReceiverWriteFailedException(
     cause: Throwable? = null,
 ) : RuntimeException(cause)
 
+class ReceiverCancelledException : RuntimeException()
+
+class UploadInterruptedException(
+    message: String,
+) : RuntimeException(message)
+
 class PeerUnreachableException(
     cause: Throwable? = null,
 ) : RuntimeException(cause)
@@ -42,6 +49,8 @@ class BatchSender(
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val dispatcher: CoroutineDispatcher = IoDispatcher.limitedParallelism(1),
     private val tracker: TransferActivityTracker = NoOpTransferActivityTracker,
+    private val begin: suspend (totalFiles: Int, totalBytes: Long?) -> Boolean = { _, _ -> true },
+    private val end: suspend (sentFiles: Int, cancelled: Boolean) -> Unit = { _, _ -> },
 ) {
     private var currentSendJob: Job? = null
     private var currentFileName: String? = null
@@ -75,8 +84,23 @@ class BatchSender(
             .map { PerFileStatus.Queued(it.name, it.sizeBytes) }
             .toMutableList()
         var sentBytes = 0L
+        var senderCancelled = false
+        var receiverCancelled = false
+        var interrupted = false
+        var sendEnd = false
+        var endFailed = false
 
         try {
+            // Cancellation must not race an acknowledged begin and leave it without an end.
+            val opened = withContext(NonCancellable) { begin(sources.size, sources.totalBytes()) }
+            sendEnd = opened
+            ensureActive()
+            if (!opened) {
+                val failed = sources.map { PerFileStatus.Failed(it.name, it.sizeBytes, FailureReason.PeerUnreachable) }
+                val outcome = BatchOutcome.Failed(TransferErrorReason.PeerUnreachable, 0)
+                emit(BatchProgress.Completed(outcome, failed))
+                return@withContext outcome
+            }
             var i = 0
             while (i < sources.size) {
                 val src = sources[i]
@@ -181,6 +205,7 @@ class BatchSender(
                             perFile[j] =
                                 PerFileStatus.Failed(sources[j].name, sources[j].sizeBytes, FailureReason.NetworkLost)
                         }
+                        sendEnd = false
                         val outcome = BatchOutcome.Failed(
                             TransferErrorReason.NetworkLost,
                             perFile.count { it is PerFileStatus.Done },
@@ -194,21 +219,49 @@ class BatchSender(
                 perFile[i] = PerFileStatus.Done(src.name, src.sizeBytes)
                 i++
             }
-        } catch (e: CancellationException) {
-            val doneCount = perFile.count { it is PerFileStatus.Done }
+        } catch (_: ReceiverCancelledException) {
+            receiverCancelled = true
+        } catch (_: UploadInterruptedException) {
+            // An early HTTP rejection may break the request pipe before the status arrives.
+            interrupted = true
+        } catch (_: CancellationException) {
+            senderCancelled = true
+        } finally {
+            if (sendEnd) {
+                val sent = perFile.count { it is PerFileStatus.Done }
+                try {
+                    withContext(NonCancellable) { end(sent, senderCancelled) }
+                } catch (_: ReceiverCancelledException) {
+                    receiverCancelled = true
+                } catch (_: PeerUnreachableException) {
+                    endFailed = true
+                }
+            }
+        }
+
+        if (senderCancelled || receiverCancelled || interrupted) {
+            val cancelled = senderCancelled || receiverCancelled
+            val reason = if (cancelled) FailureReason.TransferCancelled else FailureReason.PeerUnreachable
             val remaining = mutableListOf<String>()
             for (j in perFile.indices) {
                 val st = perFile[j]
                 if (st is PerFileStatus.Queued || st is PerFileStatus.InProgress) {
                     remaining.add(st.name)
-                    perFile[j] = PerFileStatus.Failed(st.name, st.size, FailureReason.TransferCancelled)
+                    perFile[j] = PerFileStatus.Failed(st.name, st.size, reason)
                 }
             }
-            val outcome = BatchOutcome.Cancelled(doneCount, remaining)
+            if (cancelled) {
+                val outcome = BatchOutcome.Cancelled(perFile.count { it is PerFileStatus.Done }, remaining)
+                emit(BatchProgress.Completed(outcome, perFile.toList()))
+                return@withContext outcome
+            }
+        }
+        if (endFailed) {
+            val sent = perFile.count { it is PerFileStatus.Done }
+            val outcome = BatchOutcome.Failed(TransferErrorReason.PeerUnreachable, sent)
             emit(BatchProgress.Completed(outcome, perFile.toList()))
             return@withContext outcome
         }
-
         return@withContext finalizeOutcome(perFile, emit)
     }
 
@@ -224,19 +277,15 @@ class BatchSender(
         currentIndex = index,
         totalFiles = sources.size,
         sentBytes = sentBytes,
-        // Re-folded each emit, not captured once: lazily-materialized sources (iOS photos) learn
-        // their size only when sent, so the batch total resolves as the transfer proceeds. For
-        // eager sources (sizes known upfront) this recomputes the same value — an O(files) no-op,
-        // negligible against the throttle interval.
-        totalBytes = sources.fold(0L as Long?) { acc, src ->
-            val size = src.sizeBytes
-            if (acc != null && size != null) acc + size else null
-        },
+        totalBytes = sources.totalBytes(),
         bytesPerSec = bytesPerSec,
         skippedCount = perFile.count { it is PerFileStatus.Failed },
         perFile = perFile.toList(),
         preparing = preparing,
     )
+
+    // A lazily materialized source may only learn its size while sending.
+    private fun List<FileSource>.totalBytes(): Long? = sumOf { it.sizeBytes ?: return null }
 
     private suspend fun finalizeOutcome(
         perFile: MutableList<PerFileStatus>,

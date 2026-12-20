@@ -15,6 +15,9 @@ import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.transfer.FilePicker
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PendingFilesRepository
+import com.tubetoast.tether.transfer.ReceiptNotifications
+import com.tubetoast.tether.transfer.ReceivedFiles
+import com.tubetoast.tether.transfer.SaveLocationPicker
 import com.tubetoast.tether.transfer.TransferActivityTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +28,9 @@ class RootComponentFactory(
     private val pendingFilesRepository: PendingFilesRepository,
     private val peerConflictRelay: PeerConflictRelay,
     private val filePicker: FilePicker,
+    private val saveLocationPicker: SaveLocationPicker?,
+    private val receivedFiles: ReceivedFiles,
+    private val receiptNotifications: ReceiptNotifications,
     private val fileTransferPreferences: FileTransferPreferences,
     private val nameStore: DeviceNameStore,
     private val transferActivityTracker: TransferActivityTracker,
@@ -33,6 +39,7 @@ class RootComponentFactory(
     fun create(componentContext: ComponentContext): RootComponent =
         RootComponent(
             componentContext = componentContext,
+            receiptNotifications = receiptNotifications,
             pendingFilesRepository = pendingFilesRepository,
             peerListFactory = { ctx, onShowDetails, onOpenSettings ->
                 PeerListComponent(
@@ -50,6 +57,7 @@ class RootComponentFactory(
                             onShowDetails = onShowDetails,
                             pendingFilesRepository = pendingFilesRepository,
                             filePicker = filePicker,
+                            receivedFiles = receivedFiles,
                             conflictRelay = peerConflictRelay,
                             fileTransferPreferences = fileTransferPreferences,
                             onPeerChosen = onPeerChosen,
@@ -82,6 +90,7 @@ class RootComponentFactory(
                         FileTransferSettingsComponent(
                             componentContext = ftCtx,
                             preferences = fileTransferPreferences,
+                            saveLocationPicker = saveLocationPicker,
                         )
                     },
                     onBack = onBack,

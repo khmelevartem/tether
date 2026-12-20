@@ -4,7 +4,9 @@ import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -23,6 +25,67 @@ import kotlin.time.Duration.Companion.milliseconds
 class BatchSenderTest {
     private fun sources(vararg names: String): List<FakeFileSource> =
         names.map { FakeFileSource(it, 100L) }
+
+    @Test
+    fun `begin failure fails every row without uploading files or ending an unopened transfer`() = runTest {
+        val sender = BatchSender(
+            sendOne = { _, _ -> error("no upload before begin") },
+            begin = { _, _ -> false },
+            end = { _, _ -> error("no transfer to end") },
+            connectionMonitor = FakeConnectionMonitor(),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val progress = mutableListOf<BatchProgress>()
+        val outcome = sender.run(sources("a", "b")) { progress.add(it) }
+        assertEquals(BatchOutcome.Failed(TransferErrorReason.PeerUnreachable, 0), outcome)
+        val completed = assertIs<BatchProgress.Completed>(progress.single())
+        assertEquals(2, completed.perFile.filterIsInstance<PerFileStatus.Failed>().size)
+    }
+
+    @Test
+    fun `cancelling still finishes an unknown-size transfer with only confirmed files`() = runTest {
+        val ends = mutableListOf<Pair<Int, Boolean>>()
+        val sender = BatchSender(
+            sendOne = { source, _ -> if (source.name == "b") awaitCancellation() },
+            begin = { files, bytes ->
+                assertEquals(2, files)
+                assertNull(bytes)
+                true
+            },
+            end = { sent, cancelled ->
+                delay(1)
+                ends += sent to cancelled
+            },
+            connectionMonitor = FakeConnectionMonitor(),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val job = launch { sender.run(listOf(FakeFileSource("a", 1L), FakeFileSource("b", null))) {} }
+        runCurrent()
+        job.cancel()
+        job.join()
+        assertEquals(listOf(1 to true), ends)
+    }
+
+    @Test
+    fun `broken upload pipe stops the queue and reads cancellation from the end response`() = runTest {
+        val sent = mutableListOf<String>()
+        val sender = BatchSender(
+            sendOne = { source, _ ->
+                sent.add(source.name)
+                throw UploadInterruptedException("broken pipe")
+            },
+            end = { count, cancelled ->
+                assertEquals(0, count)
+                assertFalse(cancelled)
+                throw ReceiverCancelledException()
+            },
+            connectionMonitor = FakeConnectionMonitor(),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val result = sender.run(sources("a", "b")) {}
+        assertEquals(BatchOutcome.Cancelled(0, listOf("a", "b")), result)
+        assertEquals(listOf("a"), sent)
+    }
 
     private fun instantSend(): suspend (FileSource, (Long, Long?) -> Unit) -> Unit =
         { src, onProgress -> onProgress(src.sizeBytes ?: 0L, src.sizeBytes) }
@@ -173,6 +236,7 @@ class BatchSenderTest {
         val monitor = FakeConnectionMonitor()
         var sendCallCount = 0
         val sender = BatchSender(
+            end = { _, _ -> error("a lost connection cannot close a transfer") },
             sendOne = { src, onProgress ->
                 sendCallCount++
                 if (sendCallCount == 2) pauseChannel.receive()

@@ -21,10 +21,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
+import com.tubetoast.tether.presentation.transfer.OpenAction
+import com.tubetoast.tether.presentation.transfer.OpenFailure
 import com.tubetoast.tether.presentation.transfer.PerFileRow
+import com.tubetoast.tether.presentation.transfer.ReceiptActions
 import com.tubetoast.tether.presentation.transfer.TransferDetailsComponent
 import com.tubetoast.tether.presentation.transfer.aggregateStripCopy
 import com.tubetoast.tether.presentation.transfer.detailsSubtitleCopy
+import com.tubetoast.tether.presentation.transfer.isInbound
+import com.tubetoast.tether.presentation.transfer.perFileList
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.ui.designsystem.BackChevronButton
@@ -43,6 +48,9 @@ fun TransferDetailsScreen(component: TransferDetailsComponent) {
     val cardState by component.state.subscribeAsState()
     TransferDetailsContent(
         state = cardState.transfer,
+        actions = cardState.actions,
+        openFailure = cardState.openFailure,
+        onOpenFile = component::onOpenFile,
         peerName = component.peerName,
         onBack = component::onBack,
         onCancelTransfer = component::onCancelTransfer,
@@ -61,17 +69,22 @@ private fun TransferDetailsContent(
     onCancelFile: (String) -> Unit,
     onRetryFile: (String) -> Unit,
     onRetryAll: () -> Unit,
+    onOpenFile: (PerFileStatus.Done, OpenAction) -> Unit,
     modifier: Modifier = Modifier,
+    actions: ReceiptActions = ReceiptActions(),
+    openFailure: OpenFailure? = null,
 ) {
     val colors = TetherTheme.colors
     val spacing = TetherTheme.spacing
 
-    val perFile = perFileList(state)
-    val isSenderSide = state is PeerTransferState.ActiveOutbound ||
-        state is PeerTransferState.Sent ||
-        state is PeerTransferState.Cancelled ||
-        (state is PeerTransferState.Error)
+    val perFile = state.perFileList()
+    val isSenderSide = !state.isInbound
     val isActive = state is PeerTransferState.ActiveOutbound || state is PeerTransferState.ActiveInbound
+    val totalCount = when (state) {
+        is PeerTransferState.ActiveInbound -> state.totalFiles
+        is PeerTransferState.Received -> state.total
+        else -> perFile.size
+    }
     val failedCount = perFile.count { it is PerFileStatus.Failed }
     val sentCount = perFile.count { it is PerFileStatus.Done }
 
@@ -91,6 +104,7 @@ private fun TransferDetailsContent(
             peerName = peerName,
             subtitle = detailsSubtitleCopy(state, peerName),
             showCancel = isActive,
+            isSenderSide = isSenderSide,
             onBack = onBack,
             onCancelTransfer = onCancelTransfer,
         )
@@ -104,7 +118,8 @@ private fun TransferDetailsContent(
             ) {
                 AggregateStrip(
                     sentCount = sentCount,
-                    totalCount = perFile.size,
+                    totalCount = totalCount,
+                    isSenderSide = isSenderSide,
                     failedCount = failedCount,
                     modifier = Modifier.weight(1f),
                 )
@@ -130,6 +145,9 @@ private fun TransferDetailsContent(
                     isSenderSide = isSenderSide,
                     onCancelFile = onCancelFile,
                     onRetryFile = onRetryFile,
+                    openActions = (fileStatus as? PerFileStatus.Done)?.let { actions.rows[it] }.orEmpty(),
+                    onOpenFile = onOpenFile,
+                    openHint = openFailure?.takeIf { it.file == fileStatus }?.hint,
                     identityColor = TetherTheme.colors.peerIdentity,
                     modifier = if (isFirst) Modifier.focusRequester(firstItemFocusRequester) else Modifier,
                 )
@@ -143,6 +161,7 @@ private fun TopBar(
     peerName: String,
     subtitle: String,
     showCancel: Boolean,
+    isSenderSide: Boolean,
     onBack: () -> Unit,
     onCancelTransfer: () -> Unit,
     modifier: Modifier = Modifier,
@@ -171,7 +190,11 @@ private fun TopBar(
             Button(
                 label = "Cancel",
                 onClick = onCancelTransfer,
-                contentDescription = "Cancel transfer to $peerName",
+                contentDescription = if (isSenderSide) {
+                    "Cancel transfer to $peerName"
+                } else {
+                    "Cancel incoming transfer from $peerName"
+                },
                 variant = ButtonVariant.Destructive,
             )
         }
@@ -183,24 +206,14 @@ private fun AggregateStrip(
     sentCount: Int,
     totalCount: Int,
     failedCount: Int,
+    isSenderSide: Boolean,
     modifier: Modifier = Modifier,
 ) {
     BodyText(
-        text = aggregateStripCopy(sent = sentCount, total = totalCount, failed = failedCount),
+        text = aggregateStripCopy(sentCount, totalCount, failedCount, isSenderSide),
         color = TetherTheme.colors.textMuted,
         modifier = modifier,
     )
-}
-
-private fun perFileList(state: PeerTransferState): List<PerFileStatus> = when (state) {
-    is PeerTransferState.ActiveOutbound -> state.perFile
-    is PeerTransferState.ActiveInbound -> state.perFile
-    is PeerTransferState.Sent -> state.perFile
-    is PeerTransferState.Received -> state.perFile
-    is PeerTransferState.Cancelled -> state.perFile
-    is PeerTransferState.Error -> state.perFile
-    is PeerTransferState.Reconnecting -> perFileList(state.snapshotBeforeDrop)
-    is PeerTransferState.Idle -> emptyList()
 }
 
 @Preview(name = "TransferDetailsScreen — in-progress")
@@ -215,6 +228,7 @@ private fun PreviewInProgress(@PreviewParameter(Themes::class) dark: Boolean) =
             onCancelFile = {},
             onRetryFile = {},
             onRetryAll = {},
+            onOpenFile = { _, _ -> },
         )
     }
 
@@ -241,6 +255,7 @@ private fun PreviewAllSuccess(@PreviewParameter(Themes::class) dark: Boolean) =
             onCancelFile = {},
             onRetryFile = {},
             onRetryAll = {},
+            onOpenFile = { _, _ -> },
         )
     }
 
@@ -256,6 +271,7 @@ private fun PreviewPartial(@PreviewParameter(Themes::class) dark: Boolean) =
             onCancelFile = {},
             onRetryFile = {},
             onRetryAll = {},
+            onOpenFile = { _, _ -> },
         )
     }
 
@@ -271,5 +287,27 @@ private fun PreviewAllFailed(@PreviewParameter(Themes::class) dark: Boolean) =
             onCancelFile = {},
             onRetryFile = {},
             onRetryAll = {},
+            onOpenFile = { _, _ -> },
+        )
+    }
+
+@Preview(name = "TransferDetailsScreen — received in Photos and Files")
+@Composable
+private fun PreviewReceived(@PreviewParameter(Themes::class) dark: Boolean) =
+    PreviewSurface(darkTheme = dark) {
+        TransferDetailsContent(
+            state = TransferPreviewFixtures.receivedMixed,
+            actions = TransferPreviewFixtures.mixedActions,
+            peerName = TransferPreviewFixtures.device.name,
+            openFailure = OpenFailure(
+                "Couldn't open the file.\nFiles → On My iPhone → Tether",
+                TransferPreviewFixtures.receivedMixed.perFile.last() as PerFileStatus.Done,
+            ),
+            onBack = {},
+            onCancelTransfer = {},
+            onCancelFile = {},
+            onRetryFile = {},
+            onRetryAll = {},
+            onOpenFile = { _, _ -> },
         )
     }

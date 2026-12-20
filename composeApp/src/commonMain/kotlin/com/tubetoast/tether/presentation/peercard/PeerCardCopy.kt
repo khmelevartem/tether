@@ -24,16 +24,18 @@ fun sentCardCopy(state: PeerTransferState.Sent, device: Device): String {
     }
 }
 
-fun receivedCardCopy(state: PeerTransferState.Received, device: Device): String {
-    val name = device.name
+fun receivedCardCopy(state: PeerTransferState.Received, device: Device): String = receivedCopy(state, device.name)
+
+fun receivedCopy(state: PeerTransferState.Received, name: String): String {
+    val noun = if (state.received == 1) "file" else "files"
+    val receipt = "Received ${state.received} $noun from $name"
     return when (state.partialReason) {
-        null -> "Received ${state.received} files from $name — tap to open"
-        PartialOutcome.SenderCancelled -> "Received ${state.received} files from $name — sender cancelled."
-        PartialOutcome.ReceiverCancelled -> "Received ${state.received} files from $name — you cancelled."
-        PartialOutcome.ConnectionLost -> "Received ${state.received} files from $name — connection lost."
-        PartialOutcome.PeerUnreachable -> "Received ${state.received} files from $name — connection lost."
-        PartialOutcome.ReceiverWriteFailed -> "Received ${state.received} files from $name — connection lost."
-        is PartialOutcome.FilesUnreadable -> "Received ${state.received} files from $name — connection lost."
+        null -> receipt
+        PartialOutcome.SenderCancelled -> "$receipt — sender cancelled."
+        PartialOutcome.ReceiverCancelled -> "$receipt — you cancelled."
+        PartialOutcome.ConnectionLost, PartialOutcome.PeerUnreachable -> "$receipt — connection lost."
+        PartialOutcome.ReceiverWriteFailed -> "$receipt — some files couldn't be saved."
+        is PartialOutcome.FilesUnreadable -> "$receipt — some files couldn't be read."
     }
 }
 

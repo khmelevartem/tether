@@ -1,5 +1,7 @@
 package com.tubetoast.tether.ui.preview
 
+import com.tubetoast.tether.presentation.ReceiptDialogState
+import com.tubetoast.tether.presentation.transfer.receiptActions
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.transfer.Direction
 import com.tubetoast.tether.transfer.FailureReason
@@ -147,33 +149,41 @@ object TransferPreviewFixtures {
         partialReason = PartialOutcome.FilesUnreadable(2),
     )
 
+    val savedFile = PerFileStatus.Done("Coast.jpg", 3_145_728, "/Downloads/Tether/Coast.jpg")
+    val savedPhoto = savedFile.copy(inPhotos = true)
+    val openFailure = "Couldn't open the file.\nFiles → Downloads → Tether"
+    val receivedSingle = PeerTransferState.Received(1, 1, listOf(savedFile), null)
+    val receivedPhotos = receivedSingle.copy(perFile = listOf(savedPhoto))
     val receivedFull = PeerTransferState.Received(
-        received = 5,
-        total = 5,
-        perFile = emptyList(),
+        received = 2,
+        total = 2,
+        perFile = listOf(savedFile, PerFileStatus.Done("Notes.txt", 1024, "/Downloads/Tether/Notes.txt")),
         partialReason = null,
     )
-
-    val receivedPartialSenderCancelled = PeerTransferState.Received(
-        received = 3,
-        total = 5,
-        perFile = emptyList(),
-        partialReason = PartialOutcome.SenderCancelled,
+    val receivedMixed = receivedFull.copy(perFile = listOf(savedPhoto, receivedFull.perFile.last()))
+    val singleActions = receivedSingle.receiptActions(device.name)
+    val photoActions = receivedPhotos.receiptActions(device.name)
+    val folderActions = receivedFull.receiptActions(device.name)
+    val mixedActions = receivedMixed.receiptActions(device.name)
+    val mixedReceipt = ReceiptDialogState(
+        id = "mixed",
+        body = "Received 2 files from ${device.name}",
+        files = receivedMixed.perFile.filterIsInstance<PerFileStatus.Done>(),
     )
-
+    val failedReceipt = ReceiptDialogState(
+        id = "single",
+        body = "Received 1 file from ${device.name}",
+        files = emptyList(),
+        hint = openFailure,
+    )
+    val receivedPartialSenderCancelled = receivedFull.copy(total = 5, partialReason = PartialOutcome.SenderCancelled)
     val receivedPartialReceiverCancelled = PeerTransferState.Received(
-        received = 2,
+        received = 0,
         total = 5,
         perFile = emptyList(),
         partialReason = PartialOutcome.ReceiverCancelled,
     )
-
-    val receivedPartialConnectionLost = PeerTransferState.Received(
-        received = 3,
-        total = 5,
-        perFile = emptyList(),
-        partialReason = PartialOutcome.ConnectionLost,
-    )
+    val receivedPartialConnectionLost = receivedSingle.copy(total = 5, partialReason = PartialOutcome.ConnectionLost)
 
     val cancelledClean = PeerTransferState.Cancelled(
         sent = 0,
@@ -196,7 +206,7 @@ object TransferPreviewFixtures {
     val errorPeerUnreachable = PeerTransferState.Error(
         reason = TransferErrorReason.PeerUnreachable,
         sent = 3,
-        perFile = emptyList(),
+        perFile = listOf(PerFileStatus.Failed("Notes.txt", 1024, FailureReason.PeerUnreachable)),
     )
 
     val errorReceiverWriteFailed = PeerTransferState.Error(
@@ -213,6 +223,7 @@ object TransferPreviewFixtures {
 
     val errorReceiverSuspended = PeerTransferState.Error(
         reason = TransferErrorReason.ReceiverSuspended,
+        direction = Direction.Inbound,
         sent = 0,
         perFile = emptyList(),
     )

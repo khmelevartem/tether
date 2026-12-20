@@ -22,6 +22,7 @@ import com.tubetoast.tether.preferences.FileTransferPreferences
 import com.tubetoast.tether.preferences.PeerPreferencesStore
 import com.tubetoast.tether.presentation.RootComponentFactory
 import com.tubetoast.tether.presentation.banners.PeerConflictRelay
+import com.tubetoast.tether.presentation.peercard.receivedCopy
 import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.security.DefaultTrustedDeviceStore
@@ -32,12 +33,16 @@ import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.ConnectionMonitor
 import com.tubetoast.tether.transfer.DefaultTransferActivityTracker
 import com.tubetoast.tether.transfer.FilePicker
+import com.tubetoast.tether.transfer.InboundUpdates
 import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PendingFilesRepository
+import com.tubetoast.tether.transfer.ReceiptNotifications
+import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.ReconnectionTimeout
 import com.tubetoast.tether.transfer.RegistryActiveTransfers
+import com.tubetoast.tether.transfer.SaveLocationPicker
 import com.tubetoast.tether.transfer.TransferActivityTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +60,7 @@ abstract class AppContainer {
     open val discoveredDevicesStore: DiscoveredDevicesStore by lazy { DiscoveredDevicesStore() }
     open val nameRepublisher: DeviceNameRepublisher by lazy { DeviceNameRepublisher(nameStore, mdnsDiscovery) }
     open val transferActivityTracker: TransferActivityTracker by lazy { DefaultTransferActivityTracker(appScope) }
-    open val fileClient: FileClient by lazy { FileClient.default() }
+    open val fileClient: FileClient by lazy { FileClient.default(deviceIdentityStore.fingerprint()) }
     open val trustedDeviceStore: TrustedDeviceStore by lazy { DefaultTrustedDeviceStore(trustedDataStore) }
     open val peerPreferencesStore: PeerPreferencesStore by lazy { DefaultPeerPreferencesStore(dataStore) }
     abstract val fileTransferPreferences: FileTransferPreferences
@@ -71,7 +76,9 @@ abstract class AppContainer {
 
     open val peerConflictRelay: PeerConflictRelay by lazy { PeerConflictRelay() }
 
+    abstract val receivedFiles: ReceivedFiles
     abstract val filePicker: FilePicker
+    abstract val saveLocationPicker: SaveLocationPicker?
 
     open val connectionMonitor: ConnectionMonitor = NoOpConnectionMonitor
 
@@ -81,6 +88,8 @@ abstract class AppContainer {
     open val batchSenderFactory: (PeerIdentity) -> BatchSender by lazy {
         { peer ->
             BatchSender(
+                begin = { files, bytes -> peerFileSender.begin(peer, files, bytes) },
+                end = { sent, cancelled -> peerFileSender.end(peer, sent, cancelled) },
                 sendOne = { source, onProgress -> peerFileSender.send(peer, source, onProgress) },
                 connectionMonitor = connectionMonitor,
                 tracker = transferActivityTracker,
@@ -100,6 +109,18 @@ abstract class AppContainer {
         )
     }
 
+    open val inboundUpdates: InboundUpdates by lazy { InboundUpdates() }
+
+    open val receiptNotifications: ReceiptNotifications by lazy {
+        ReceiptNotifications(
+            scope = appScope,
+            updates = inboundUpdates,
+            nameFor = discoveredDevicesStore::nameFor,
+            body = ::receivedCopy,
+            receivedFiles = receivedFiles,
+        )
+    }
+
     open val peerTransferEngineRegistry: PeerTransferEngineRegistry by lazy {
         PeerTransferEngineRegistry(
             appScope = appScope,
@@ -107,7 +128,7 @@ abstract class AppContainer {
                 PeerTransferEngine(
                     peer = peer,
                     batchSenderFactory = { batchSenderFactory(peer) },
-                    // TODO(#195): wire real ReceiveEvent source when Receiver UI lands
+                    inboundUpdates = inboundUpdates,
                     reconnectionTimeout = ReconnectionTimeout.DEFAULT,
                     scope = engineScope,
                     peerPreferencesStore = peerPreferencesStore,
@@ -147,6 +168,9 @@ abstract class AppContainer {
             pendingFilesRepository = pendingFilesRepository,
             peerConflictRelay = peerConflictRelay,
             filePicker = filePicker,
+            saveLocationPicker = saveLocationPicker,
+            receivedFiles = receivedFiles,
+            receiptNotifications = receiptNotifications,
             fileTransferPreferences = fileTransferPreferences,
             nameStore = nameStore,
             transferActivityTracker = transferActivityTracker,

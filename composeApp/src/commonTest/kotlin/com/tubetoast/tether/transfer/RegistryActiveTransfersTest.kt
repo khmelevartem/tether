@@ -5,10 +5,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -22,14 +22,13 @@ class RegistryActiveTransfersTest {
 
     private fun TestScope.buildRegistry(
         pauseChannelFor: (PeerIdentity) -> Channel<Unit> = { Channel() },
-        inboundEventsFor: (PeerIdentity) -> MutableSharedFlow<ReceiveEvent> = { MutableSharedFlow() },
     ) = PeerTransferEngineRegistry(
         appScope = backgroundScope,
         engineFactory = { peer, engineScope ->
             PeerTransferEngine(
                 peer = peer,
+                inboundUpdates = InboundUpdates(),
                 batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannelFor(peer)),
-                inboundEvents = inboundEventsFor(peer),
                 scope = engineScope,
                 peerPreferencesStore = FakePeerPreferencesStore(),
             )
@@ -90,14 +89,13 @@ class RegistryActiveTransfersTest {
 
     @Test
     fun `peer becomes active once its engine receives an inbound transfer`() = runTest {
-        val inboundEvents = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 16)
-        val registry = buildRegistry(inboundEventsFor = { inboundEvents })
+        val registry = buildRegistry()
         val activeTransfers = RegistryActiveTransfers(registry, foregroundScope())
         val engine = registry.engineFor(peerA)
-        advanceUntilIdle()
+        runCurrent()
 
-        inboundEvents.emit(ReceiveEvent.Started("file.txt", 1))
-        advanceUntilIdle()
+        engine.handleInbound(ReceiveEvent.Started(1))
+        runCurrent()
 
         assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
         assertEquals(setOf(peerA), activeTransfers.peers.value)
@@ -105,16 +103,15 @@ class RegistryActiveTransfersTest {
 
     @Test
     fun `peer stays active while its engine is Reconnecting`() = runTest {
-        val inboundEvents = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 16)
-        val registry = buildRegistry(inboundEventsFor = { inboundEvents })
+        val registry = buildRegistry()
         val activeTransfers = RegistryActiveTransfers(registry, foregroundScope())
         val engine = registry.engineFor(peerA)
-        advanceUntilIdle()
+        runCurrent()
 
-        inboundEvents.emit(ReceiveEvent.Started("file.txt", 1))
-        advanceUntilIdle()
-        inboundEvents.emit(ReceiveEvent.ConnectionLost(receivedSoFar = 0))
-        advanceUntilIdle()
+        engine.handleInbound(ReceiveEvent.Started(1))
+        runCurrent()
+        engine.handleInbound(ReceiveEvent.ConnectionLost)
+        runCurrent()
 
         assertIs<PeerTransferState.Reconnecting>(engine.state.value)
         assertEquals(setOf(peerA), activeTransfers.peers.value)
@@ -125,14 +122,14 @@ class RegistryActiveTransfersTest {
         val registry = buildRegistry(pauseChannelFor = { Channel() })
         val activeTransfers = RegistryActiveTransfers(registry, foregroundScope())
         val engine = registry.engineFor(peerA)
-        advanceUntilIdle()
+        runCurrent()
 
         assertTrue(engine.startOutbound(listOf(outboundSource())))
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(setOf(peerA), activeTransfers.peers.value)
 
         engine.onCancel()
-        advanceUntilIdle()
+        runCurrent()
 
         assertIs<PeerTransferState.Cancelled>(engine.state.value)
         assertEquals(emptySet(), activeTransfers.peers.value)

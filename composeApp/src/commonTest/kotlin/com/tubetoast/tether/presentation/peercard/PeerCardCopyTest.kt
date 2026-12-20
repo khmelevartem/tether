@@ -1,16 +1,61 @@
 package com.tubetoast.tether.presentation.peercard
 
+import com.tubetoast.tether.presentation.transfer.canRetry
+import com.tubetoast.tether.presentation.transfer.receiptActions
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.transfer.Direction
+import com.tubetoast.tether.transfer.FailureReason
 import com.tubetoast.tether.transfer.PartialOutcome
 import com.tubetoast.tether.transfer.PeerTransferState
+import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.transfer.TransferErrorReason
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class PeerCardCopyTest {
     private val device = Device(name = "Alice", host = "h", port = 1, fingerprint = "fp-abc")
+
+    @Test
+    fun savedActionsSurviveProgressAndReflectPhotoMoves() {
+        val file = PerFileStatus.Done("a", 1, "/Tether/a")
+        val photo = PerFileStatus.Done("b", 2, "/Tether/b")
+        val progress = PerFileStatus.InProgress("b", 2, 0)
+        val active = PeerTransferState.ActiveInbound("b", 1, 2, 1, 3, null, listOf(file, progress))
+        val actions = active.receiptActions(device.name)
+        assertNull(actions.card)
+        val next = active.copy(receivedBytes = 2, perFile = listOf(file, progress.copy(bytesDone = 1)))
+        assertSame(actions, next.receiptActions(device.name, actions))
+
+        val receipt = PeerTransferState.Received(2, 2, listOf(file, photo), null)
+        val completed = receipt.receiptActions(device.name, actions)
+        assertEquals("Open folder for files from Alice", completed.card?.description)
+        val moved = photo.copy(inPhotos = true)
+        val mixed = receipt.copy(perFile = listOf(file, moved)).receiptActions(device.name, completed)
+        assertNull(mixed.card)
+        assertSame(actions.rows.getValue(file), mixed.rows.getValue(file))
+        assertEquals(
+            "Open Photos",
+            mixed.rows
+                .getValue(moved)
+                .single()
+                .label,
+        )
+    }
+
+    @Test
+    fun retryRequiresAnOutboundFailure() {
+        val done = PerFileStatus.Done("a", 1)
+        val failed = PerFileStatus.Failed("b", 1, FailureReason.NetworkLost)
+        val error = PeerTransferState.Error(TransferErrorReason.NetworkLost, 1, listOf(done))
+        assertFalse(error.canRetry)
+        val retryable = error.copy(perFile = listOf(done, failed))
+        assertTrue(retryable.canRetry)
+        assertFalse(retryable.copy(direction = Direction.Inbound).canRetry)
+    }
 
     @Test
     fun sentFullCopy() {
@@ -78,7 +123,17 @@ class PeerCardCopyTest {
             perFile = emptyList(),
             partialReason = null,
         )
-        assertEquals("Received 5 files from Alice — tap to open", receivedCardCopy(state, device))
+        assertEquals("Received 5 files from Alice", receivedCardCopy(state, device))
+    }
+
+    @Test
+    fun receivedSingleAndPartialCopy() {
+        val state = PeerTransferState.Received(1, 1, emptyList(), null)
+        assertEquals("Received 1 file from Alice", receivedCardCopy(state, device))
+        val skipped = state.copy(total = 2, partialReason = PartialOutcome.FilesUnreadable(1))
+        assertEquals("Received 1 file from Alice — some files couldn't be read.", receivedCardCopy(skipped, device))
+        val failed = skipped.copy(partialReason = PartialOutcome.ReceiverWriteFailed)
+        assertEquals("Received 1 file from Alice — some files couldn't be saved.", receivedCardCopy(failed, device))
     }
 
     @Test

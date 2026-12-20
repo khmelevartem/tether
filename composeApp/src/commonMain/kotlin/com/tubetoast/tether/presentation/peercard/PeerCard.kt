@@ -53,11 +53,7 @@ fun PeerCard(
         onDismiss = component::onDismiss,
         onRetryOutbound = component::onRetryOutbound,
         onShowDetails = component::onShowDetails,
-        onOpenFiles = {
-            // TODO(#195): per-platform OS open of the received folder —
-            //   Android: Intent.ACTION_VIEW to FileProvider URI; Desktop: Desktop.open() / xdg-open / Finder reveal;
-            //   iOS: UIApplication.shared.open(Files-app deep link), fallback hint per UX brief §State 6
-        },
+        onOpenFiles = { component.onOpenFiles(it) },
         onClick = component::onCardClick,
     )
     PeerCardContent(
@@ -124,6 +120,8 @@ internal fun PeerCardContent(
             modifier = modifier,
         )
         is PeerTransferState.Received -> PeerCardReceived(
+            openAction = state.actions.card,
+            openHint = state.openFailure?.takeIf { it.file == null }?.hint,
             state = transfer,
             device = state.device,
             callbacks = callbacks,

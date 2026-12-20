@@ -5,6 +5,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 
 internal fun ContentResolver.resolveDisplayName(uri: Uri): String =
+    queryDisplayName(uri) ?: uri.lastPathSegment ?: "file"
+
+internal fun ContentResolver.queryDisplayName(uri: Uri): String? =
     query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor ->
             if (cursor.moveToFirst()) {
@@ -13,4 +16,4 @@ internal fun ContentResolver.resolveDisplayName(uri: Uri): String =
             } else {
                 null
             }
-        } ?: uri.lastPathSegment ?: "file"
+        }

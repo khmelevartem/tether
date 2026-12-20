@@ -14,12 +14,15 @@ import com.tubetoast.tether.security.DeviceKeyPair
 import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.ConnectionDrop
 import com.tubetoast.tether.transfer.ConnectionMonitor
+import com.tubetoast.tether.transfer.InboundUpdates
 import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PeerUnreachableException
 import com.tubetoast.tether.transfer.PerFileStatus
+import com.tubetoast.tether.transfer.ReceiveEvent
+import com.tubetoast.tether.transfer.toPeerIdentity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +70,8 @@ class CliSendTest {
         tempStore = TempDataStore()
         server = FileServer(
             configuredPort = 0,
+            registry = null,
+            destinations = null,
             uploadStorage = FileUploadStorage(
                 root = tmpDir.absolutePath,
                 backend = JvmUploadStorageBackend(tmpDir.absolutePath),
@@ -98,6 +103,7 @@ class CliSendTest {
             engineFactory = { peer, engineScope ->
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
                             sendOne = { source, onProgress ->
@@ -111,6 +117,17 @@ class CliSendTest {
                 )
             },
         )
+    }
+
+    @Test
+    fun `send rejects a busy peer and can start once its inbound transfer ends`() = runBlocking {
+        val engine = engineRegistry.engineFor(device.toPeerIdentity())
+        val file = tmpDir.resolve("reply.txt").apply { writeText("reply") }.toPath()
+        engine.handleInbound(ReceiveEvent.Started(1))
+        assertEquals(CliBatchResult.Failed, handleSend(engineRegistry, listOf(device), device.name, listOf(file)))
+        assertTrue(engine.state.value is PeerTransferState.ActiveInbound)
+        engine.handleInbound(ReceiveEvent.BatchCompleted(0, senderCancelled = true))
+        assertEquals(CliBatchResult.AllSent, handleSend(engineRegistry, listOf(device), device.name, listOf(file)))
     }
 
     @Test
@@ -352,6 +369,7 @@ class CliSendTest {
             engineFactory = { peer, engineScope ->
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
                             sendOne = { _, _ -> awaitCancellation() },
@@ -418,6 +436,7 @@ class CliSendTest {
             engineFactory = { peer, engineScope ->
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
                             sendOne = { source, onProgress ->
@@ -751,6 +770,7 @@ class CliSendTest {
             engineFactory = { peer, engineScope ->
                 PeerTransferEngine(
                     peer = peer,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
                             sendOne = { source, onProgress ->

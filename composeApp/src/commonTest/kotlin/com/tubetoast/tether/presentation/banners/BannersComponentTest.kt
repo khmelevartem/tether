@@ -11,6 +11,7 @@ import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.transfer.DefaultTransferActivityTracker
 import com.tubetoast.tether.transfer.FakeFileSource
+import com.tubetoast.tether.transfer.InboundUpdates
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
@@ -24,7 +25,6 @@ import com.tubetoast.tether.transfer.fakePeerTransferEngineRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -74,8 +74,8 @@ class BannersComponentTest {
             engineFactory = { id, engineScope ->
                 PeerTransferEngine(
                     peer = id,
+                    inboundUpdates = InboundUpdates(),
                     batchSenderFactory = fakeBatchSender(pauseChannel = pauseChannel),
-                    inboundEvents = MutableSharedFlow(),
                     scope = engineScope,
                     peerPreferencesStore = FakePeerPreferencesStore(),
                 )
@@ -244,8 +244,7 @@ class BannersComponentTest {
     fun `BusyPeer shown when engine is ActiveInbound via ReceiveEvent Started`() = runTest {
         val repo = PendingFilesRepository()
         val relay = PeerConflictRelay()
-        val inboundEvents = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 8)
-        val registry = fakePeerTransferEngineRegistry(backgroundScope, inboundEvents)
+        val registry = fakePeerTransferEngineRegistry(backgroundScope)
         val component = buildComponent(
             repo = repo,
             peersRepository = fakePeersRepository(),
@@ -257,7 +256,7 @@ class BannersComponentTest {
 
         registry.engineFor(peerId)
         runCurrent()
-        inboundEvents.emit(ReceiveEvent.Started(currentFile = "remote.txt", totalFiles = 1))
+        registry.engineFor(peerId).handleInbound(ReceiveEvent.Started(1))
         runCurrent()
         assertIs<PeerTransferState.ActiveInbound>(registry.engineFor(peerId).state.value)
 
@@ -275,8 +274,7 @@ class BannersComponentTest {
     fun `BusyPeer shown when engine is Reconnecting via ReceiveEvent ConnectionLost`() = runTest {
         val repo = PendingFilesRepository()
         val relay = PeerConflictRelay()
-        val inboundEvents = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 8)
-        val registry = fakePeerTransferEngineRegistry(backgroundScope, inboundEvents)
+        val registry = fakePeerTransferEngineRegistry(backgroundScope)
         val component = buildComponent(
             repo = repo,
             peersRepository = fakePeersRepository(),
@@ -288,8 +286,8 @@ class BannersComponentTest {
 
         registry.engineFor(peerId)
         runCurrent()
-        inboundEvents.emit(ReceiveEvent.Started(currentFile = "remote.txt", totalFiles = 1))
-        inboundEvents.emit(ReceiveEvent.ConnectionLost(receivedSoFar = 0))
+        registry.engineFor(peerId).handleInbound(ReceiveEvent.Started(1))
+        registry.engineFor(peerId).handleInbound(ReceiveEvent.ConnectionLost)
         runCurrent()
         assertIs<PeerTransferState.Reconnecting>(registry.engineFor(peerId).state.value)
 
@@ -400,8 +398,7 @@ class BannersComponentTest {
     fun `TerminalDisplay shown when inbound transfer completes as Received`() = runTest {
         val repo = PendingFilesRepository()
         val relay = PeerConflictRelay()
-        val inboundEvents = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 8)
-        val registry = fakePeerTransferEngineRegistry(backgroundScope, inboundEvents)
+        val registry = fakePeerTransferEngineRegistry(backgroundScope)
         val component = buildComponent(
             repo = repo,
             peersRepository = fakePeersRepository(),
@@ -413,8 +410,9 @@ class BannersComponentTest {
 
         registry.engineFor(peerId)
         runCurrent()
-        inboundEvents.emit(ReceiveEvent.Started(currentFile = "remote.txt", totalFiles = 1))
-        inboundEvents.emit(ReceiveEvent.BatchCompleted(received = 1, total = 1))
+        registry.engineFor(peerId).handleInbound(ReceiveEvent.Started(1))
+        registry.engineFor(peerId).handleInbound(ReceiveEvent.FileCompleted("remote.txt", "/remote.txt", 1L))
+        registry.engineFor(peerId).handleInbound(ReceiveEvent.BatchCompleted(received = 1))
         runCurrent()
         assertIs<PeerTransferState.Received>(registry.engineFor(peerId).state.value)
 
@@ -430,8 +428,7 @@ class BannersComponentTest {
     fun `TerminalDisplay shown when inbound transfer fails as Error`() = runTest {
         val repo = PendingFilesRepository()
         val relay = PeerConflictRelay()
-        val inboundEvents = MutableSharedFlow<ReceiveEvent>(extraBufferCapacity = 8)
-        val registry = fakePeerTransferEngineRegistry(backgroundScope, inboundEvents)
+        val registry = fakePeerTransferEngineRegistry(backgroundScope)
         val component = buildComponent(
             repo = repo,
             peersRepository = fakePeersRepository(),
@@ -443,8 +440,8 @@ class BannersComponentTest {
 
         registry.engineFor(peerId)
         runCurrent()
-        inboundEvents.emit(ReceiveEvent.Started(currentFile = "remote.txt", totalFiles = 1))
-        inboundEvents.emit(ReceiveEvent.ReceiverSuspended)
+        registry.engineFor(peerId).handleInbound(ReceiveEvent.Started(1))
+        registry.engineFor(peerId).handleInbound(ReceiveEvent.ReceiverSuspended)
         runCurrent()
         assertIs<PeerTransferState.Error>(registry.engineFor(peerId).state.value)
 

@@ -18,6 +18,9 @@ import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.security.DeviceKeyPair
 import com.tubetoast.tether.transfer.FilePicker
 import com.tubetoast.tether.transfer.IosFilePicker
+import com.tubetoast.tether.transfer.IosReceivedFiles
+import com.tubetoast.tether.transfer.ReceivedFiles
+import com.tubetoast.tether.transfer.SaveLocationPicker
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
@@ -60,6 +63,7 @@ open class AppleAppContainer(
             trustedDeviceStore = trustedDeviceStore,
             deviceKeyPair = deviceKeyPair,
             tracker = transferActivityTracker,
+            registry = peerTransferEngineRegistry,
             deviceIdentityStore = deviceIdentityStore,
             discoveredDevicesStore = discoveredDevicesStore,
         )
@@ -69,13 +73,15 @@ open class AppleAppContainer(
     }
     override val fileTransferPreferences: FileTransferPreferences = DefaultFileTransferPreferences(
         dataStore = dataStore,
-        defaultSaveLocation = documentsDir(),
+        defaultSaveLocation = "On My iPhone → Tether/",
         saveLocationWritable = false,
     )
     override val ownDeviceType: DeviceType = DeviceType.Ios
 
     val iosViewControllerHolder = IosViewControllerHolder()
 
+    override val saveLocationPicker: SaveLocationPicker? = null
+    override val receivedFiles: ReceivedFiles by lazy { IosReceivedFiles(iosViewControllerHolder::topmostPresenter) }
     override val filePicker: FilePicker = IosFilePicker(
         viewControllerProvider = iosViewControllerHolder::topmostPresenter,
     )

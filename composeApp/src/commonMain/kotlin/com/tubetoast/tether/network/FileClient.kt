@@ -3,6 +3,7 @@ package com.tubetoast.tether.network
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PeerAnnouncement
 import com.tubetoast.tether.protocol.SendResult
+import com.tubetoast.tether.transfer.ReceiverCancelledException
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
@@ -10,7 +11,10 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.timeout
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
@@ -27,7 +31,9 @@ import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import ru.pocketbyte.kydra.log.KydraLog
@@ -46,9 +52,11 @@ open class FileClient(
     private val client: HttpClient,
     private val noProgressTimeout: Duration = DEFAULT_NO_PROGRESS_TIMEOUT,
     private val healthTimeout: Duration = DEFAULT_HEALTH_TIMEOUT,
+    private val senderFingerprint: String? = null,
 ) : Closeable {
     companion object {
-        fun default(): FileClient = FileClient(
+        fun default(senderFingerprint: String? = null): FileClient = FileClient(
+            senderFingerprint = senderFingerprint,
             client = HttpClient(CIO) {
                 install(ContentNegotiation) { json() }
                 install(HttpTimeout) {
@@ -85,6 +93,47 @@ open class FileClient(
         false
     }
 
+    suspend fun beginTransfer(device: Device, totalFiles: Int, totalBytes: Long?): Boolean =
+        sendFrame(device, "transfer-begin") {
+            parameter("totalFiles", totalFiles)
+            if (totalBytes != null) parameter("totalBytes", totalBytes)
+        }
+
+    suspend fun endTransfer(device: Device, sentFiles: Int, cancelled: Boolean): Boolean =
+        sendFrame(device, "transfer-end") {
+            parameter("sentFiles", sentFiles)
+            parameter("cancelled", cancelled)
+        }
+
+    private suspend fun sendFrame(
+        device: Device,
+        path: String,
+        parameters: HttpRequestBuilder.() -> Unit,
+    ): Boolean = try {
+        val response = client.post("${device.baseUrl()}/$path") {
+            timeout { requestTimeoutMillis = healthTimeout.inWholeMilliseconds }
+            header(FINGERPRINT_HEADER, requireNotNull(senderFingerprint))
+            parameters()
+        }
+        if (response.status == HttpStatusCode.Conflict && path == "transfer-end") {
+            throw ReceiverCancelledException()
+        }
+        if (response.status.isSuccess()) {
+            log.info { "$path sent → ${device.host}:${device.port}" }
+            true
+        } else {
+            log.warn { "$path rejected → ${device.host}:${device.port} — ${response.status}" }
+            false
+        }
+    } catch (e: ReceiverCancelledException) {
+        throw e
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log.warn { "$path failed → ${device.host}:${device.port} — ${e.message}" }
+        false
+    }
+
     suspend fun send(
         device: Device,
         channel: ByteReadChannel,
@@ -95,10 +144,9 @@ open class FileClient(
         log.info { "sending '$fileName'${totalBytes?.let { " ($it bytes)" } ?: ""} → ${device.host}:${device.port}" }
         return try {
             sendInternal(device, channel, fileName, totalBytes, onProgress)
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Throwable) {
-            SendResult.Failure(e.message ?: e::class.simpleName ?: "unknown error")
+            currentCoroutineContext().ensureActive()
+            SendResult.Failure(e.message ?: e::class.simpleName ?: "unknown error", interrupted = true)
         }
     }
 
@@ -155,6 +203,7 @@ open class FileClient(
         totalBytes: Long?,
     ): SendResult = try {
         val response = client.post("${device.baseUrl()}/upload") {
+            senderFingerprint?.let { header(FINGERPRINT_HEADER, it) }
             url.encodedParameters.append("name", fileName.encodeURLQueryComponent(encodeFull = true))
             setBody(channel.asOctetStreamContent(totalBytes))
         }
@@ -162,15 +211,20 @@ open class FileClient(
         if (response.status == HttpStatusCode.OK) {
             val body = response.body<Map<String, String>>()
             SendResult.Success(body["savedPath"] ?: "")
+        } else if (response.status == HttpStatusCode.Conflict) {
+            SendResult.ReceiverCancelled
         } else {
             val body = response.body<Map<String, String>>()
-            SendResult.Failure(body["error"] ?: response.status.description)
+            SendResult.Failure(
+                body["error"] ?: response.status.description,
+                interrupted = response.status == HttpStatusCode.RequestTimeout,
+            )
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         log.error { e withMessage "doSend failed for '$fileName' → ${device.host}:${device.port}" }
-        SendResult.Failure(e.message ?: "unknown error")
+        SendResult.Failure(e.message ?: "unknown error", interrupted = true)
     }
 }
 

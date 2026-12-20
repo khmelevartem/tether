@@ -10,15 +10,38 @@ import com.arkivanov.decompose.router.stack.pushNew
 import com.arkivanov.decompose.value.MutableValue
 import com.arkivanov.decompose.value.Value
 import com.arkivanov.decompose.value.update
+import com.arkivanov.essenty.lifecycle.coroutines.coroutineScope
 import com.tubetoast.tether.presentation.settings.SettingsComponent
+import com.tubetoast.tether.presentation.transfer.OpenAction
 import com.tubetoast.tether.presentation.transfer.TransferDetailsComponent
+import com.tubetoast.tether.presentation.transfer.rowActions
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.transfer.FileSource
+import com.tubetoast.tether.transfer.OpenTarget
 import com.tubetoast.tether.transfer.PendingFilesRepository
+import com.tubetoast.tether.transfer.PerFileStatus
+import com.tubetoast.tether.transfer.ReceiptNotifications
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+
+data class RootState(
+    val dragActive: Boolean = false,
+    val receipt: ReceiptDialogState? = null,
+)
+
+data class ReceiptDialogState(
+    val id: String,
+    val body: String,
+    val files: List<PerFileStatus.Done>,
+    val hint: String? = null,
+) {
+    val actions = files.rowActions()
+}
 
 class RootComponent(
     componentContext: ComponentContext,
     private val pendingFilesRepository: PendingFilesRepository,
+    private val receiptNotifications: ReceiptNotifications,
     private val peerListFactory:
         (ComponentContext, onShowDetails: (PeerIdentity) -> Unit, onOpenSettings: () -> Unit) -> PeerListComponent,
     private val settingsFactory: (ComponentContext, onBack: () -> Unit) -> SettingsComponent,
@@ -35,8 +58,8 @@ class RootComponent(
 
     private val navigation = StackNavigation<Config>()
 
-    private val _dragActive = MutableValue(false)
-    val dragActive: Value<Boolean> = _dragActive
+    private val mutableState = MutableValue(RootState())
+    val state: Value<RootState> = mutableState
 
     val peerListComponent: PeerListComponent =
         peerListFactory(childContext("peer_list"), ::showTransferDetails, ::openSettings)
@@ -72,16 +95,39 @@ class RootComponent(
             )
         }
 
+    init {
+        receiptNotifications.prompt
+            .onEach { prompt ->
+                val dialog = prompt?.let {
+                    val receipt = it.notification
+                    ReceiptDialogState(
+                        id = receipt.id,
+                        body = receipt.body,
+                        files = if (receipt.target == OpenTarget.Details) receipt.files else emptyList(),
+                        hint = it.hint,
+                    )
+                }
+                mutableState.update { it.copy(receipt = dialog) }
+            }.launchIn(componentContext.coroutineScope())
+    }
+
+    fun dismissReceipt() = receiptNotifications.dismiss()
+
+    fun openReceivedFile(id: String, action: OpenAction) {
+        val notification = receiptNotifications.prompt.value?.notification ?: return
+        if (notification.id == id) receiptNotifications.open(notification, action.target)
+    }
+
     fun onDragEntered() {
-        _dragActive.update { true }
+        mutableState.update { it.copy(dragActive = true) }
     }
 
     fun onDragExited() {
-        _dragActive.update { false }
+        mutableState.update { it.copy(dragActive = false) }
     }
 
     fun onFilesDropped(sources: List<FileSource>) {
-        _dragActive.update { false }
+        mutableState.update { it.copy(dragActive = false) }
         if (sources.isEmpty()) return
         pendingFilesRepository.setPending(sources)
     }

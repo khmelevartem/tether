@@ -112,7 +112,7 @@ CLI A stays alive through the Android and iOS blocks (they need it for cross-dis
 
 ### Block 3: Desktop ↔ Desktop send (via CLI)
 
-**Important:** send must go via the CLI `send` command, not via `curl POST /upload`.
+Use the CLI `send` command. In scenarios 3.1 and 3.2, verify that B prints a `[receive]` start line naming A, one completion per file in order and a matching final count.
 
 Scenario 3.1 starts CLI B (`SmokeMacB`) and waits for mutual mDNS discovery; 3.2 and 3.3 assume B is still alive. Each scenario is independently re-runnable (re-running 3.2 or 3.3 alone requires B to already be running).
 
@@ -199,7 +199,7 @@ Run: `./block-6.1-ios.sh`
 
 iOS cleanup — in Block 8.
 
-### Block 6.2: iOS receive (Files + move-to-Photos)
+### Block 6.2: iOS receive (peer card, Files and Photos)
 
 Run: `./block-6.2-ios-receive.sh`
 
@@ -211,7 +211,8 @@ Prerequisite chain: `0 → 2 → 6.1 → 6.2` (CLI A alive, iOS app launched and
    - A `.jpg` (1×1 real JPEG generated via Python + sips) — UTType classifies it as `public.image`.
    - A `.mp4` (1-second H.264 test clip generated via `ffmpeg`) — UTType classifies it as `public.movie`. SKIP if `ffmpeg` is absent.
 3. Assertions:
-   - **`.txt` PASS** — file is present at `<container>/Documents/<name>` (non-media files land directly in `Documents/`, not in a `Tether/` subdirectory) and byte-identical to source. Confirms iOS receive works for non-media files.
+   - **`.txt` PASS** — file is present at `<container>/Documents/<name>` (non-media files land directly in `Documents/`, not in a `Tether/` subdirectory) and byte-identical to source.
+   - **Received card** — inspect the screenshot at the path printed by `CHECK` after the text transfer. Verify that CLI A’s card shows one received file and names the sender. Report the card result separately from the file check. If a prompt obscures the card, dismiss it and rerun the block.
    - **`.jpg` PASS** — file is **absent** from `<container>/Documents/` after a settle period (moved to Photos), and the iOS app log shows `Tether.PhotosSave … saved` for it. If `Tether.PhotosSave` does not surface via `simctl spawn log show` (KydraLog may not route to os_log on simulator), the block falls back to asserting absence alone and notes the log-line is inferred.
    - **`.mp4` PASS / SKIP** — file is **absent** from `<container>/Documents/` (moved to Photos), same log/inferred fallback as `.jpg`. SKIP if `ffmpeg` was unavailable.
 
@@ -289,6 +290,7 @@ At the end of the run print a markdown report:
 | iOS | /pair X.509 EC P-256 | ✓ PASS | 91 bytes via real Keychain |
 | iOS | Keychain persistence | ✓ PASS | publicKey identical across cold launches |
 | iOS receive | .txt lands in Files | ✓ PASS | byte-identical in Documents/ |
+| iOS receive | Received card | ✓ PASS | screenshot verified, one file from CLI A |
 | iOS receive | .jpg moved to Photos | ✓ PASS | absent from Documents/; Tether.PhotosSave log confirmed / inferred |
 | iOS receive | .mp4 moved to Photos | ✓ PASS | absent from Documents/; Tether.PhotosSave log confirmed / inferred |
 | Cleanup | teardown self-check | ✓ PASS | no CLI processes or `$SMOKE_DIR` left after block-8 |

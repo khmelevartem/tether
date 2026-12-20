@@ -1,16 +1,35 @@
 package com.tubetoast.tether.network
 
+import com.tubetoast.tether.di.DefaultDesktopAppConfig
+import com.tubetoast.tether.di.DesktopAppContainer
+import com.tubetoast.tether.discovery.DiscoveredDevicesStore
 import com.tubetoast.tether.preferences.TempDataStore
+import com.tubetoast.tether.protocol.Device
+import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.security.DefaultTrustedDeviceStore
 import com.tubetoast.tether.security.DeviceKeyPair
+import com.tubetoast.tether.transfer.BatchOutcome
+import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.DefaultTransferActivityTracker
+import com.tubetoast.tether.transfer.FakeFileSource
+import com.tubetoast.tether.transfer.FileSource
+import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
+import com.tubetoast.tether.transfer.PartialOutcome
+import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
+import com.tubetoast.tether.transfer.PeerTransferState
+import com.tubetoast.tether.transfer.PerFileStatus
+import com.tubetoast.tether.transfer.ReceiveEvent
 import com.tubetoast.tether.transfer.TransferActivityTracker
+import com.tubetoast.tether.transfer.TransferErrorReason
+import com.tubetoast.tether.transfer.fakePeerTransferEngineRegistry
+import com.tubetoast.tether.transfer.toPeerIdentity
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -19,24 +38,33 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.jvm.javaio.toInputStream
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration.Companion.milliseconds
@@ -62,6 +90,9 @@ class FileServerTest {
     private fun newServer(
         downloadsDir: File? = null,
         tracker: TransferActivityTracker = NoOpTransferActivityTracker,
+        registry: PeerTransferEngineRegistry? = null,
+        discovered: DiscoveredDevicesStore? = null,
+        storage: UploadStorage? = null,
     ): FileServer {
         val configDir = Files.createTempDirectory("tether-fs-test-keys").toFile().also(cleanupPaths::add)
         val temp = TempDataStore().also { cleanupTempStores += it }
@@ -71,16 +102,304 @@ class FileServerTest {
             .also(cleanupPaths::add)
         val server = FileServer(
             configuredPort = 0,
-            uploadStorage = FileUploadStorage(
+            destinations = null,
+            uploadStorage = storage ?: FileUploadStorage(
                 root = resolvedDownloads.absolutePath,
                 backend = JvmUploadStorageBackend(resolvedDownloads.absolutePath),
             ),
             trustedDeviceStore = DefaultTrustedDeviceStore(temp.dataStore),
             deviceKeyPair = DeviceKeyPair(configDir),
             tracker = tracker,
+            registry = registry,
+            discoveredDevicesStore = discovered,
         )
         startedServer = server
         return server
+    }
+
+    @Test
+    fun `changing the save folder affects new transfers and keeps concurrent transfers together`() {
+        val dir = Files
+            .createTempDirectory("tether-folder")
+            .toFile()
+            .canonicalFile
+            .also(cleanupPaths::add)
+        val original = dir.resolve("Downloads")
+        val selected = dir.resolve("Selected").apply { mkdir() }
+        val app = DesktopAppContainer(DefaultDesktopAppConfig(port = 0, downloadsDir = original, configDir = dir))
+        val first = "ab".repeat(32)
+        val second = "cd".repeat(32)
+        for (fingerprint in listOf(first, second)) {
+            app.discoveredDevicesStore.upsert(Device(fingerprint.take(2), "127.0.0.1", 9100, fingerprint))
+        }
+        val port = app.fileServer.also { startedServer = it }.start()
+        try {
+            HttpClient(CIO).use { client ->
+                runBlocking {
+                    suspend fun post(sender: String, path: String, content: String = "") {
+                        val response = client.post("http://localhost:$port/$path") {
+                            header(FINGERPRINT_HEADER, sender)
+                            setBody(content.toByteArray())
+                        }
+                        assertEquals(HttpStatusCode.OK, response.status)
+                    }
+                    assertEquals(original.path, app.fileTransferPreferences.observeSaveLocation().first())
+                    post(first, "transfer-begin?totalFiles=2")
+                    post(first, "upload?name=a.txt", "a")
+                    app.fileTransferPreferences.setSaveLocation(selected.path)
+                    post(second, "transfer-begin?totalFiles=1")
+                    post(second, "upload?name=album/b.txt", "second")
+                    post(first, "upload?name=album/b.txt", "first")
+                    post(first, "transfer-end?sentFiles=2&cancelled=false")
+                    post(second, "transfer-end?sentFiles=1&cancelled=false")
+                    assertEquals("a", original.resolve("a.txt").readText())
+                    assertEquals("first", original.resolve("album/b.txt").readText())
+                    assertEquals("second", selected.resolve("album/b.txt").readText())
+                }
+            }
+        } finally {
+            app.appScope.cancel()
+        }
+    }
+
+    @Test
+    fun `framed uploads reach separate same-host cards before observation and retain committed paths`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val discovered = DiscoveredDevicesStore()
+        val first = "ab".repeat(32)
+        val second = "cd".repeat(32)
+        for (fingerprint in listOf(first, second)) {
+            discovered.upsert(Device(fingerprint.take(2), "127.0.0.1", 9100, fingerprint))
+        }
+        val url = "http://localhost:${newServer(registry = registry, discovered = discovered).start()}"
+        try {
+            HttpClient(CIO).use { client ->
+                runBlocking {
+                    suspend fun post(sender: String, path: String, bytes: ByteArray = byteArrayOf()) {
+                        val response = client.post("$url/$path") {
+                            header("X-Tether-Fingerprint", sender)
+                            setBody(bytes)
+                        }
+                        assertEquals(HttpStatusCode.OK, response.status)
+                    }
+                    post(first, "transfer-begin?totalFiles=3&totalBytes=12")
+                    post(second, "transfer-begin?totalFiles=1")
+                    discovered.removeByFingerprint(first)
+                    post(first, "upload?name=first.txt", byteArrayOf(1, 2))
+                    post(second, "upload?name=empty.txt")
+                    post(second, "transfer-end?sentFiles=1&cancelled=false")
+                    val firstCard = registry.engineFor(PeerIdentity(first)).state
+                    val secondCard = registry.engineFor(PeerIdentity(second)).state
+                    val active = assertIs<PeerTransferState.ActiveInbound>(firstCard.value)
+                    assertEquals(2L, active.receivedBytes)
+                    assertEquals(12L, active.totalBytes)
+                    val received = assertIs<PeerTransferState.Received>(secondCard.value)
+                    assertEquals(1, received.received)
+                    assertEquals(0L, received.perFile.single().size)
+                    post(first, "upload?name=first.txt", byteArrayOf(3))
+                    post(first, "transfer-end?sentFiles=2&cancelled=false")
+                    val partial = assertIs<PeerTransferState.Received>(firstCard.value)
+                    assertEquals(2, partial.received)
+                    assertEquals(3, partial.total)
+                    assertEquals(PartialOutcome.FilesUnreadable(1), partial.partialReason)
+                    val paths = partial.perFile.map { checkNotNull(assertIs<PerFileStatus.Done>(it).savedPath) }
+                    assertContentEquals(byteArrayOf(1, 2), File(paths[0]).readBytes())
+                    assertContentEquals(byteArrayOf(3), File(paths[1]).readBytes())
+                }
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a simultaneous outbound claim rejects inbound framing before any file is created`() {
+        val scope = CoroutineScope(StandardTestDispatcher())
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val fingerprint = "ab".repeat(32)
+        val engine = registry.engineFor(PeerIdentity(fingerprint))
+        val root = Files.createTempDirectory("busy-upload").toFile().also(cleanupPaths::add)
+        val url = "http://localhost:${newServer(downloadsDir = root, registry = registry).start()}"
+        try {
+            assertTrue(engine.startOutbound(listOf(FakeFileSource("out", 1))))
+            HttpClient(CIO).use { client ->
+                runBlocking {
+                    suspend fun post(path: String) = client
+                        .post("$url/$path") { header(FINGERPRINT_HEADER, fingerprint) }
+                        .status
+                    assertEquals(HttpStatusCode.Conflict, post("transfer-begin?totalFiles=1"))
+                    assertEquals(HttpStatusCode.RequestTimeout, post("upload?name=in"))
+                }
+            }
+            assertIs<PeerTransferState.ActiveOutbound.Claimed>(engine.state.value)
+            assertTrue(root.listFiles().orEmpty().isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `cancel during storage reservation prevents a late write from reaching the next transfer`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val sender = "ab".repeat(32)
+        val engine = registry.engineFor(PeerIdentity(sender))
+        val root = Files.createTempDirectory("delayed-upload").toFile().also(cleanupPaths::add)
+        val files = FileUploadStorage(root.absolutePath, JvmUploadStorageBackend(root.absolutePath))
+        val reserved = CompletableDeferred<Unit>()
+        val resume = CountDownLatch(1)
+        val storage = object : UploadStorage by files {
+            override fun resolveDestination(relativePath: String): UploadHandle {
+                val handle = files.resolveDestination(relativePath)
+                reserved.complete(Unit)
+                check(resume.await(10, TimeUnit.SECONDS))
+                return handle
+            }
+        }
+        val url = "http://localhost:${newServer(root, registry = registry, storage = storage).start()}"
+        try {
+            HttpClient(CIO).use { client ->
+                runBlocking {
+                    withTimeout(12.seconds) {
+                        engine.handleInbound(ReceiveEvent.Started(1))
+                        val response = async {
+                            client.post("$url/upload?name=stale") {
+                                header(FINGERPRINT_HEADER, sender)
+                                setBody(byteArrayOf(1))
+                            }
+                        }
+                        reserved.await()
+                        engine.onCancel()
+                        engine.handleInbound(ReceiveEvent.Started(2))
+                        resume.countDown()
+                        assertEquals(HttpStatusCode.Conflict, response.await().status)
+                        val replacement = assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
+                        assertTrue(replacement.perFile.isEmpty())
+                        assertTrue(root.listFiles().orEmpty().isEmpty())
+                    }
+                }
+            }
+        } finally {
+            resume.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `expired uploads stop the queue with a transport error and only receiver cancellation returns conflict`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val fingerprint = "ab".repeat(32)
+        val receiver = registry.engineFor(PeerIdentity(fingerprint))
+        val port = newServer(registry = registry).start()
+        val remote = Device("receiver", "127.0.0.1", port, "cd".repeat(32))
+        val client = FileClient.default(fingerprint)
+        try {
+            val sender = PeerFileSender(client, DiscoveredDevicesStore().also { it.upsert(remote) })
+            val batch = BatchSender(
+                sendOne = { source, progress -> sender.send(remote.toPeerIdentity(), source, progress) },
+                connectionMonitor = NoOpConnectionMonitor,
+            )
+            HttpClient(CIO).use { http ->
+                runBlocking {
+                    suspend fun upload() = http.post("http://localhost:$port/upload?name=late") {
+                        header(FINGERPRINT_HEADER, fingerprint)
+                    }
+                    receiver.handleInbound(ReceiveEvent.Started(2))
+                    receiver.handleInbound(ReceiveEvent.TimedOut)
+                    assertEquals(HttpStatusCode.RequestTimeout, upload().status)
+                    val queued = FakeFileSource("queued", 1)
+                    val outcome = batch.run(listOf(FakeFileSource("late", 1), queued)) {}
+                    assertEquals(BatchOutcome.Failed(TransferErrorReason.PeerUnreachable, 0), outcome)
+                    assertFalse(queued.closeCalled)
+                    receiver.handleInbound(ReceiveEvent.Started(2))
+                    receiver.onCancel()
+                    assertEquals(HttpStatusCode.Conflict, upload().status)
+                }
+            }
+        } finally {
+            client.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `receiver cancel interrupts a CIO upload and stops the queue with earlier files preserved`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val fingerprint = "ab".repeat(32)
+        val receiver = registry.engineFor(PeerIdentity(fingerprint))
+        val root = Files.createTempDirectory("cancel-upload").toFile().also(cleanupPaths::add)
+        val port = newServer(downloadsDir = root, registry = registry).start()
+        val remote = Device("receiver", "127.0.0.1", port, "cd".repeat(32))
+        val peer = remote.toPeerIdentity()
+        val client = FileClient.default(fingerprint)
+        try {
+            val sender = PeerFileSender(client, DiscoveredDevicesStore().also { it.upsert(remote) })
+            val batch = BatchSender(
+                begin = { files, bytes -> sender.begin(peer, files, bytes) },
+                sendOne = { source, progress -> sender.send(peer, source, progress) },
+                end = { sent, cancelled -> sender.end(peer, sent, cancelled) },
+                connectionMonitor = NoOpConnectionMonitor,
+            )
+            val channel = ByteChannel(autoFlush = true)
+            val cut = object : FileSource by FakeFileSource("cut", 16L * 1024 * 1024) {
+                override suspend fun openReadChannel(): ByteReadChannel = channel
+            }
+            val queued = FakeFileSource("queued", 10L)
+            runBlocking {
+                withTimeout(12.seconds) {
+                    val result = async { batch.run(listOf(FakeFileSource("ok", 4L), cut, queued)) {} }
+                    val block = ByteArray(64 * 1024)
+                    channel.writeFully(block)
+                    receiver.state.first { it is PeerTransferState.ActiveInbound && it.currentFile == "cut" }
+                    receiver.onCancel()
+                    receiver.onCancel()
+                    val producer = launch {
+                        repeat(255) { channel.writeFully(block) }
+                        channel.close()
+                    }
+                    val outcome = assertIs<BatchOutcome.Cancelled>(result.await())
+                    producer.cancel()
+                    assertEquals(1, outcome.sent)
+                    assertEquals(listOf("cut", "queued"), outcome.remaining)
+                }
+            }
+            assertFalse(queued.closeCalled)
+            assertEquals(listOf("ok"), root.list()?.toList())
+            val received = assertIs<PeerTransferState.Received>(receiver.state.value)
+            assertEquals(1, received.received)
+            assertEquals(PartialOutcome.ReceiverCancelled, received.partialReason)
+        } finally {
+            client.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `transfer framing accepts unknown sizes and rejects invalid attribution and counts`() {
+        val url = "http://localhost:${newServer().start()}"
+        val fingerprint = "12".repeat(32)
+        HttpClient(CIO).use { client ->
+            runBlocking {
+                suspend fun post(path: String, sender: String? = fingerprint) = client
+                    .post("$url/$path") {
+                        sender?.let { header("X-Tether-Fingerprint", it) }
+                    }.status
+                val begin = "transfer-begin?totalFiles=1"
+                val end = "transfer-end?sentFiles=0&cancelled=true"
+                assertEquals(HttpStatusCode.OK, post(begin))
+                assertEquals(HttpStatusCode.OK, post(end))
+                assertEquals(HttpStatusCode.BadRequest, post(begin, null))
+                assertEquals(HttpStatusCode.BadRequest, post(end, "invalid"))
+                assertEquals(HttpStatusCode.BadRequest, post("upload?name=file", "invalid"))
+                assertEquals(HttpStatusCode.BadRequest, post("$begin&totalBytes=-1"))
+                assertEquals(HttpStatusCode.BadRequest, post("transfer-begin?totalFiles=0"))
+                assertEquals(HttpStatusCode.BadRequest, post("transfer-end?sentFiles=-1&cancelled=false"))
+                assertEquals(HttpStatusCode.BadRequest, post("transfer-end?sentFiles=1&cancelled=other"))
+            }
+        }
     }
 
     @Test
@@ -317,14 +636,14 @@ class FileServerTest {
                     createdDirs = emptyList(),
                 )
 
-            override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle): Long {
+            override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long {
                 val dest = File(handle.destination)
                 val bytes = body.toInputStream().readBytes()
                 dest.writeBytes(bytes)
                 return bytes.size.toLong()
             }
 
-            override fun commit(handle: UploadHandle) {
+            override fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit) {
                 error("simulated commit failure")
             }
 
@@ -334,6 +653,8 @@ class FileServerTest {
         }
         val server = FileServer(
             configuredPort = 0,
+            registry = null,
+            destinations = null,
             uploadStorage = throwingStorage,
             trustedDeviceStore = DefaultTrustedDeviceStore(temp.dataStore),
             deviceKeyPair = DeviceKeyPair(configDir),

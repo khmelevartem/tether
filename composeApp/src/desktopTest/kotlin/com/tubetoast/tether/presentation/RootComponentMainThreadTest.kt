@@ -13,6 +13,7 @@ import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.transfer.FakeFilePicker
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
 import com.tubetoast.tether.transfer.PendingFilesRepository
+import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.fakePeerTransferEngineRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -45,11 +46,14 @@ class RootComponentMainThreadTest {
 
     private fun buildFactory(scope: CoroutineScope): RootComponentFactory =
         RootComponentFactory(
+            receiptNotifications = fakeReceiptNotifications(scope),
             peersRepository = FakePeersRepository(),
             peerTransferEngineRegistry = fakePeerTransferEngineRegistry(scope),
             pendingFilesRepository = PendingFilesRepository(),
             peerConflictRelay = PeerConflictRelay(),
             filePicker = FakeFilePicker(result = emptyList()),
+            saveLocationPicker = null,
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = FakeFileTransferPreferences(),
             nameStore = DeviceNameStore(EphemeralDeviceNamePersistence()),
             transferActivityTracker = NoOpTransferActivityTracker,

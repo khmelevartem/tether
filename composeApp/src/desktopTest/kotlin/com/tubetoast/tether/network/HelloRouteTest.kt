@@ -52,6 +52,8 @@ class HelloRouteTest {
         val keyTemp = TempDataStore().also { cleanupTempStores += it }
         val server = FileServer(
             configuredPort = 0,
+            registry = null,
+            destinations = null,
             uploadStorage = FileUploadStorage(
                 root = downloadsDir.absolutePath,
                 backend = JvmUploadStorageBackend(downloadsDir.absolutePath),
