@@ -10,7 +10,11 @@ sealed class SendResult {
     ) : SendResult()
 
     @Serializable
+    data object ReceiverCancelled : SendResult()
+
+    @Serializable
     data class Failure(
         val reason: String,
+        val interrupted: Boolean = false,
     ) : SendResult()
 }

@@ -14,6 +14,7 @@ import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.ReceiveEvent
 import com.tubetoast.tether.transfer.TransferActivityTracker
+import com.tubetoast.tether.transfer.UploadAborted
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
@@ -181,10 +182,11 @@ internal fun Application.installFileServerRoutes(
                 call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_transfer_end"))
                 return@post
             }
-            registry
-                ?.existingEngine(
-                    PeerIdentity(fingerprint),
-                )?.handleInbound(ReceiveEvent.BatchCompleted(sent, cancelled))
+            val receiver = registry?.existingEngine(PeerIdentity(fingerprint))
+            if (receiver?.handleInbound(ReceiveEvent.BatchCompleted(sent, cancelled)) == false) {
+                call.respond(HttpStatusCode.Conflict, mapOf("error" to "receiver_cancelled"))
+                return@post
+            }
             log.info { "transfer-end from $fingerprint — $sent files, cancelled=$cancelled" }
             call.respond(HttpStatusCode.OK)
         }
@@ -207,7 +209,6 @@ internal fun Application.installFileServerRoutes(
             }
             val receiver = fingerprint?.let { registry?.existingEngine(PeerIdentity(it)) }
             val expected = call.request.contentLength()
-            receiver?.handleInbound(ReceiveEvent.Progress(relativePath, 0L, expected))
             var uploadComplete = false
             var lost = false
             var handle: UploadHandle? = null
@@ -218,43 +219,50 @@ internal fun Application.installFileServerRoutes(
                     val body = call.receiveChannel()
                     val started = TimeSource.Monotonic.markNow()
                     var lastReport = 0L
-                    val bytesWritten = try {
-                        storage.writeBody(body, resolved) { bytes ->
-                            if (receiver != null) {
-                                val elapsed = started.elapsedNow().inWholeMilliseconds
-                                if (elapsed - lastReport >= 100) {
-                                    lastReport = elapsed
-                                    val rate = (bytes * 1000.0 / elapsed).toLong()
-                                    receiver.handleInbound(ReceiveEvent.Progress(relativePath, bytes, expected, rate))
+
+                    suspend fun write(): Long {
+                        val bytesWritten = try {
+                            storage.writeBody(body, resolved) { bytes ->
+                                if (receiver != null) {
+                                    val elapsed = started.elapsedNow().inWholeMilliseconds
+                                    if (elapsed - lastReport >= 100) {
+                                        lastReport = elapsed
+                                        val rate = (bytes * 1000.0 / elapsed).toLong()
+                                        val progress = ReceiveEvent.Progress(relativePath, bytes, expected, rate)
+                                        receiver.handleInbound(progress)
+                                    }
                                 }
                             }
+                        } catch (e: Exception) {
+                            lost = body.closedCause != null
+                            throw e
                         }
-                    } catch (e: Exception) {
-                        lost = body.closedCause != null
-                        throw e
-                    }
-                    // Ktor closes the body channel silently when the client disconnects
-                    // mid-stream. closedCause covers exceptional close; the Content-Length
-                    // comparison covers clean close on incomplete bodies.
-                    lost = body.closedCause != null || (expected != null && bytesWritten < expected)
-                    body.closedCause?.let { throw it }
-                    if (lost) {
-                        error("FileServer: incomplete upload — got $bytesWritten of $expected bytes")
-                    }
-                    storage.commit(resolved)
-                    uploadComplete = true
-                    if (receiver != null) {
-                        withContext(NonCancellable) {
-                            receiver.handleInbound(
-                                ReceiveEvent.FileCompleted(relativePath, resolved.destination, bytesWritten),
-                            )
+                        // CIO may close an interrupted body cleanly before Content-Length.
+                        lost = body.closedCause != null || (expected != null && bytesWritten < expected)
+                        body.closedCause?.let { throw it }
+                        if (lost) error("FileServer: incomplete upload — got $bytesWritten of $expected bytes")
+                        val commit = {
+                            storage.commit(resolved)
+                            uploadComplete = true
                         }
+                        if (receiver == null) {
+                            commit()
+                        } else {
+                            val event = ReceiveEvent.FileCompleted(relativePath, resolved.destination, bytesWritten)
+                            receiver.commitInbound(event, commit)
+                        }
+                        return bytesWritten
                     }
+                    val start = ReceiveEvent.Progress(relativePath, 0L, expected)
+                    val bytesWritten = receiver?.receiveUpload(start, ::write) ?: write()
                     log.info {
                         "received '$relativePath' from $fingerprint — $bytesWritten bytes → ${resolved.destination}"
                     }
                     call.respond(HttpStatusCode.OK, mapOf("savedPath" to resolved.destination))
                 }
+            } catch (_: UploadAborted) {
+                log.info { "upload cancelled for '$relativePath'" }
+                call.respond(HttpStatusCode.Conflict, mapOf("error" to "receiver_cancelled"))
             } catch (e: Exception) {
                 if (receiver != null && !uploadComplete) {
                     val failure = if (lost || e is CancellationException) {

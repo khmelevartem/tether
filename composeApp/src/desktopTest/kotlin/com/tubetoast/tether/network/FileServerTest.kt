@@ -6,7 +6,12 @@ import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.security.DefaultTrustedDeviceStore
 import com.tubetoast.tether.security.DeviceKeyPair
+import com.tubetoast.tether.transfer.BatchOutcome
+import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.DefaultTransferActivityTracker
+import com.tubetoast.tether.transfer.FakeFileSource
+import com.tubetoast.tether.transfer.FileSource
+import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
 import com.tubetoast.tether.transfer.PartialOutcome
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
@@ -14,6 +19,7 @@ import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.transfer.TransferActivityTracker
 import com.tubetoast.tether.transfer.fakePeerTransferEngineRegistry
+import com.tubetoast.tether.transfer.toPeerIdentity
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
@@ -28,6 +34,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.jvm.javaio.toInputStream
@@ -35,8 +42,11 @@ import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.io.File
@@ -144,6 +154,59 @@ class FileServerTest {
                 }
             }
         } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `receiver cancel interrupts a CIO upload and stops the queue with earlier files preserved`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val fingerprint = "ab".repeat(32)
+        val receiver = registry.engineFor(PeerIdentity(fingerprint))
+        val root = Files.createTempDirectory("cancel-upload").toFile().also(cleanupPaths::add)
+        val port = newServer(downloadsDir = root, registry = registry).start()
+        val remote = Device("receiver", "127.0.0.1", port, "cd".repeat(32))
+        val peer = remote.toPeerIdentity()
+        val client = FileClient.default(fingerprint)
+        try {
+            val sender = PeerFileSender(client, DiscoveredDevicesStore().also { it.upsert(remote) })
+            val batch = BatchSender(
+                begin = { files, bytes -> sender.begin(peer, files, bytes) },
+                sendOne = { source, progress -> sender.send(peer, source, progress) },
+                end = { sent, cancelled -> sender.end(peer, sent, cancelled) },
+                connectionMonitor = NoOpConnectionMonitor,
+            )
+            val channel = ByteChannel(autoFlush = true)
+            val cut = object : FileSource by FakeFileSource("cut", 16L * 1024 * 1024) {
+                override suspend fun openReadChannel(): ByteReadChannel = channel
+            }
+            val queued = FakeFileSource("queued", 10L)
+            runBlocking {
+                withTimeout(12.seconds) {
+                    val result = async { batch.run(listOf(FakeFileSource("ok", 4L), cut, queued)) {} }
+                    val block = ByteArray(64 * 1024)
+                    channel.writeFully(block)
+                    receiver.state.first { it is PeerTransferState.ActiveInbound && it.currentFile == "cut" }
+                    receiver.onCancel()
+                    receiver.onCancel()
+                    val producer = launch {
+                        repeat(255) { channel.writeFully(block) }
+                        channel.close()
+                    }
+                    val outcome = assertIs<BatchOutcome.Cancelled>(result.await())
+                    producer.cancel()
+                    assertEquals(1, outcome.sent)
+                    assertEquals(listOf("cut", "queued"), outcome.remaining)
+                }
+            }
+            assertFalse(queued.closeCalled)
+            assertEquals(listOf("ok"), root.list()?.toList())
+            val received = assertIs<PeerTransferState.Received>(receiver.state.value)
+            assertEquals(1, received.received)
+            assertEquals(PartialOutcome.ReceiverCancelled, received.partialReason)
+        } finally {
+            client.close()
             scope.cancel()
         }
     }

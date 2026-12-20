@@ -5,13 +5,12 @@ import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.protocol.SendResult
 import com.tubetoast.tether.transfer.FileSource
 import com.tubetoast.tether.transfer.PeerUnreachableException
+import com.tubetoast.tether.transfer.ReceiverCancelledException
+import com.tubetoast.tether.transfer.UploadInterruptedException
 import com.tubetoast.tether.transfer.toPeerIdentity
+import kotlinx.coroutines.delay
 
-/**
- * Resolves the peer's current discovered entry per call (not a captured snapshot) and streams
- * one source over [FileClient]. Throws [PeerUnreachableException] when the peer is no longer
- * in the store or when the send fails ([FileClient.send] folds errors into [SendResult.Failure]).
- */
+/** Resolves the latest address for each request so a reconnect can change host or port. */
 class PeerFileSender(
     private val fileClient: FileClient,
     private val discoveredDevicesStore: DiscoveredDevicesStore,
@@ -25,8 +24,12 @@ class PeerFileSender(
     }
 
     suspend fun end(peer: PeerIdentity, sentFiles: Int, cancelled: Boolean) {
-        val device = resolve(peer) ?: return
-        fileClient.endTransfer(device, sentFiles, cancelled)
+        repeat(2) { attempt ->
+            if (attempt > 0) delay(250L)
+            val device = resolve(peer) ?: return@repeat
+            if (fileClient.endTransfer(device, sentFiles, cancelled)) return
+        }
+        throw PeerUnreachableException()
     }
 
     suspend fun send(
@@ -48,7 +51,11 @@ class PeerFileSender(
                 )
             ) {
                 is SendResult.Success -> Unit
-                is SendResult.Failure -> throw PeerUnreachableException(RuntimeException(result.reason))
+                SendResult.ReceiverCancelled -> throw ReceiverCancelledException()
+                is SendResult.Failure -> {
+                    if (result.interrupted) throw UploadInterruptedException(result.reason)
+                    throw PeerUnreachableException(RuntimeException(result.reason))
+                }
             }
         } finally {
             source.close()

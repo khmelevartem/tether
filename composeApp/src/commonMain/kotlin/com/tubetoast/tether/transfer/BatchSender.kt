@@ -25,6 +25,12 @@ class ReceiverWriteFailedException(
     cause: Throwable? = null,
 ) : RuntimeException(cause)
 
+class ReceiverCancelledException : RuntimeException()
+
+class UploadInterruptedException(
+    message: String,
+) : RuntimeException(message)
+
 class PeerUnreachableException(
     cause: Throwable? = null,
 ) : RuntimeException(cause)
@@ -78,8 +84,11 @@ class BatchSender(
             .map { PerFileStatus.Queued(it.name, it.sizeBytes) }
             .toMutableList()
         var sentBytes = 0L
-        var cancelled: BatchOutcome.Cancelled? = null
+        var senderCancelled = false
+        var receiverCancelled = false
+        var interrupted = false
         var sendEnd = false
+        var endFailed = false
 
         try {
             // Cancellation must not race an acknowledged begin and leave it without an end.
@@ -210,27 +219,48 @@ class BatchSender(
                 perFile[i] = PerFileStatus.Done(src.name, src.sizeBytes)
                 i++
             }
-        } catch (e: CancellationException) {
-            val doneCount = perFile.count { it is PerFileStatus.Done }
+        } catch (_: ReceiverCancelledException) {
+            receiverCancelled = true
+        } catch (_: UploadInterruptedException) {
+            // An early HTTP rejection may break the request pipe before the status arrives.
+            interrupted = true
+        } catch (_: CancellationException) {
+            senderCancelled = true
+        } finally {
+            if (sendEnd) {
+                val sent = perFile.count { it is PerFileStatus.Done }
+                try {
+                    withContext(NonCancellable) { end(sent, senderCancelled) }
+                } catch (_: ReceiverCancelledException) {
+                    receiverCancelled = true
+                } catch (_: PeerUnreachableException) {
+                    endFailed = true
+                }
+            }
+        }
+
+        if (senderCancelled || receiverCancelled || interrupted) {
+            val cancelled = senderCancelled || receiverCancelled
+            val reason = if (cancelled) FailureReason.TransferCancelled else FailureReason.PeerUnreachable
             val remaining = mutableListOf<String>()
             for (j in perFile.indices) {
                 val st = perFile[j]
                 if (st is PerFileStatus.Queued || st is PerFileStatus.InProgress) {
                     remaining.add(st.name)
-                    perFile[j] = PerFileStatus.Failed(st.name, st.size, FailureReason.TransferCancelled)
+                    perFile[j] = PerFileStatus.Failed(st.name, st.size, reason)
                 }
             }
-            cancelled = BatchOutcome.Cancelled(doneCount, remaining)
-        } finally {
-            if (sendEnd) {
-                val sent = perFile.count { it is PerFileStatus.Done }
-                withContext(NonCancellable) { end(sent, cancelled != null) }
+            if (cancelled) {
+                val outcome = BatchOutcome.Cancelled(perFile.count { it is PerFileStatus.Done }, remaining)
+                emit(BatchProgress.Completed(outcome, perFile.toList()))
+                return@withContext outcome
             }
         }
-
-        if (cancelled != null) {
-            emit(BatchProgress.Completed(cancelled, perFile.toList()))
-            return@withContext cancelled
+        if (endFailed) {
+            val sent = perFile.count { it is PerFileStatus.Done }
+            val outcome = BatchOutcome.Failed(TransferErrorReason.PeerUnreachable, sent)
+            emit(BatchProgress.Completed(outcome, perFile.toList()))
+            return@withContext outcome
         }
         return@withContext finalizeOutcome(perFile, emit)
     }

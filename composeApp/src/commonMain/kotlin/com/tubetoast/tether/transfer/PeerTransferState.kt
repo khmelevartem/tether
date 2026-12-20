@@ -78,5 +78,6 @@ sealed interface PeerTransferState {
         val reason: TransferErrorReason,
         val sent: Int,
         val perFile: List<PerFileStatus>,
+        val direction: Direction = Direction.Outbound,
     ) : PeerTransferState
 }

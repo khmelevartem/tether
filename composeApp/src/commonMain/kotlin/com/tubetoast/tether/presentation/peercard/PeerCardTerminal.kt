@@ -22,8 +22,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.unit.dp
 import com.tubetoast.tether.protocol.Device
+import com.tubetoast.tether.transfer.Direction
 import com.tubetoast.tether.transfer.PeerTransferState
-import com.tubetoast.tether.transfer.TransferErrorReason
 import com.tubetoast.tether.ui.designsystem.BodyText
 import com.tubetoast.tether.ui.designsystem.Button
 import com.tubetoast.tether.ui.designsystem.DismissCloseButton
@@ -156,7 +156,7 @@ internal fun PeerCardError(
 ) {
     val colors = TetherTheme.colors
     val peerName = device.name
-    val retryEnabled = isOnline && state.reason != TransferErrorReason.ReceiverSuspended
+    val retryEnabled = isOnline && state.direction == Direction.Outbound
     val retryDesc = if (retryEnabled) {
         "Retry sending to $peerName"
     } else {
@@ -178,7 +178,7 @@ internal fun PeerCardError(
 
         BodyText(text = errorCardCopy(state, device), color = colors.error)
 
-        if (!isOnline && state.reason != TransferErrorReason.ReceiverSuspended) {
+        if (!isOnline && state.direction == Direction.Outbound) {
             LabelText(text = "$peerName is offline")
         }
 
@@ -192,7 +192,7 @@ internal fun PeerCardError(
                 onClick = callbacks.onShowDetails,
                 contentDescription = "Show transfer details for $peerName",
             )
-            if (state.reason != TransferErrorReason.ReceiverSuspended) {
+            if (state.direction == Direction.Outbound) {
                 Button(
                     label = "Retry",
                     onClick = callbacks.onRetryOutbound,
