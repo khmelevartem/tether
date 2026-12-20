@@ -1,14 +1,16 @@
 import SwiftUI
+import ComposeApp
 
 // Shared with MainViewController.kt (same string literal must match).
 let sharedFilesAvailableNotification = "com.tubetoast.tether.sharedFilesAvailable"
 
 @main
 struct iOSApp: App {
+    private let notifications = IosReceiptNotifications()
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(notifications: notifications)
                 .onOpenURL { _ in
                     // iPad multitasking: Tether may already be foreground when the
                     // share URL arrives, so UIApplicationDidBecomeActiveNotification

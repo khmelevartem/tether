@@ -13,7 +13,6 @@ import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.transfer.FilePicker
 import com.tubetoast.tether.transfer.FileSource
-import com.tubetoast.tether.transfer.OpenTarget
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.Pending
@@ -94,6 +93,7 @@ class PeerTransferComponent(
             mutableState.update {
                 PeerCardState(
                     transfer = transfer,
+                    actions = transfer.receiptActions(peer.device.name, it.actions),
                     expanded = exp,
                     openFailure = it.openFailure?.takeIf { failure ->
                         it.transfer === transfer || (failure.file != null && failure.file in transfer.perFileList())
@@ -196,10 +196,10 @@ class PeerTransferComponent(
 
     fun onCancelFile(name: String) = engine.onCancelFile(name)
 
-    fun onOpenFiles(target: OpenTarget, file: PerFileStatus.Done? = null) {
+    fun onOpenFiles(action: OpenAction, file: PerFileStatus.Done? = null) {
         val transfer = engine.state.value
         scope.launch {
-            val hint = receivedFiles.open(target)
+            val hint = receivedFiles.open(action.target)
             mutableState.update { state ->
                 if (state.transfer === transfer || (file != null && file in state.transfer.perFileList())) {
                     state.copy(openFailure = hint?.let { OpenFailure(it, file) })

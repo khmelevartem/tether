@@ -1,5 +1,7 @@
 package com.tubetoast.tether.transfer
 
+import kotlinx.serialization.Serializable
+
 sealed interface PerFileStatus {
     val name: String
     val size: Long?
@@ -15,6 +17,7 @@ sealed interface PerFileStatus {
         val bytesDone: Long,
     ) : PerFileStatus
 
+    @Serializable
     data class Done(
         override val name: String,
         override val size: Long?,

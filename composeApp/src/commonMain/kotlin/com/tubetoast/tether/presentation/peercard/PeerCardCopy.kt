@@ -24,9 +24,11 @@ fun sentCardCopy(state: PeerTransferState.Sent, device: Device): String {
     }
 }
 
-fun receivedCardCopy(state: PeerTransferState.Received, device: Device): String {
+fun receivedCardCopy(state: PeerTransferState.Received, device: Device): String = receivedCopy(state, device.name)
+
+fun receivedCopy(state: PeerTransferState.Received, name: String): String {
     val noun = if (state.received == 1) "file" else "files"
-    val receipt = "Received ${state.received} $noun from ${device.name}"
+    val receipt = "Received ${state.received} $noun from $name"
     return when (state.partialReason) {
         null -> receipt
         PartialOutcome.SenderCancelled -> "$receipt — sender cancelled."

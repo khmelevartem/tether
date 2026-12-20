@@ -22,6 +22,7 @@ import com.tubetoast.tether.preferences.FileTransferPreferences
 import com.tubetoast.tether.preferences.PeerPreferencesStore
 import com.tubetoast.tether.presentation.RootComponentFactory
 import com.tubetoast.tether.presentation.banners.PeerConflictRelay
+import com.tubetoast.tether.presentation.peercard.receivedCopy
 import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.security.DefaultTrustedDeviceStore
@@ -37,6 +38,7 @@ import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PendingFilesRepository
+import com.tubetoast.tether.transfer.ReceiptNotifications
 import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.ReconnectionTimeout
 import com.tubetoast.tether.transfer.RegistryActiveTransfers
@@ -107,6 +109,16 @@ abstract class AppContainer {
 
     open val inboundUpdates: InboundUpdates by lazy { InboundUpdates() }
 
+    open val receiptNotifications: ReceiptNotifications by lazy {
+        ReceiptNotifications(
+            scope = appScope,
+            updates = inboundUpdates,
+            nameFor = discoveredDevicesStore::nameFor,
+            body = ::receivedCopy,
+            receivedFiles = receivedFiles,
+        )
+    }
+
     open val peerTransferEngineRegistry: PeerTransferEngineRegistry by lazy {
         PeerTransferEngineRegistry(
             appScope = appScope,
@@ -155,6 +167,7 @@ abstract class AppContainer {
             peerConflictRelay = peerConflictRelay,
             filePicker = filePicker,
             receivedFiles = receivedFiles,
+            receiptNotifications = receiptNotifications,
             fileTransferPreferences = fileTransferPreferences,
             nameStore = nameStore,
             transferActivityTracker = transferActivityTracker,

@@ -31,7 +31,12 @@ internal class AndroidReceivedFiles(
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, type)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (target is OpenTarget.File) addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (target is OpenTarget.File) {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } else {
+                    // DocumentsUI can resume at the last browsed directory without consuming the new URI.
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                }
             }
             context.startActivity(intent)
             true

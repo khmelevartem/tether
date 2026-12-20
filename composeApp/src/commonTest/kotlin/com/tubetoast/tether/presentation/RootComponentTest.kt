@@ -14,9 +14,13 @@ import com.tubetoast.tether.presentation.settings.SettingsComponent
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.transfer.FakeFilePicker
 import com.tubetoast.tether.transfer.FakeFileSource
+import com.tubetoast.tether.transfer.OpenTarget
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PendingFilesRepository
 import com.tubetoast.tether.transfer.PendingFilesSummary
+import com.tubetoast.tether.transfer.PerFileStatus
+import com.tubetoast.tether.transfer.ReceiptNotification
+import com.tubetoast.tether.transfer.ReceiptNotifications
 import com.tubetoast.tether.transfer.toPeerIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +57,38 @@ class RootComponentTest {
 
     private val deviceA = Device(name = "DeviceA", host = "192.168.1.1", port = 8080)
     private val peer = deviceA.toPeerIdentity()
+
+    @Test
+    fun `notification keeps the original files after the peer disappears and dismiss returns to settings`() = runTest {
+        val notifications = fakeReceiptNotifications(backgroundScope)
+        val component = buildComponent(coroutineScope = backgroundScope, receiptNotifications = notifications)
+        component.openSettings()
+        val files = listOf(
+            PerFileStatus.Done("photo.jpg", 20, inPhotos = true),
+            PerFileStatus.Done("note.txt", 10, "/Tether/note.txt"),
+        )
+        val notification = ReceiptNotification("id", "Received 2 files from Alice", OpenTarget.Details, files)
+        notifications.open(notification)
+        runCurrent()
+        val prompt = assertNotNull(component.state.value.receipt)
+        assertEquals(files, prompt.files)
+        assertEquals(
+            "Open Photos",
+            prompt.actions
+                .getValue(files.first())
+                .single()
+                .label,
+        )
+        val actions = prompt.actions.getValue(files.last())
+        assertEquals(listOf("Open file", "Open folder"), actions.map { it.label })
+        component.openReceivedFile("stale", actions.first())
+        runCurrent()
+        assertEquals(prompt, component.state.value.receipt)
+        component.dismissReceipt()
+        runCurrent()
+        assertNull(component.state.value.receipt)
+        assertIs<RootComponent.Child.SettingsChild>(component.stack.value.active.instance)
+    }
 
     @Test
     fun `initial stack contains single PeerListChild`() = runTest {
@@ -229,7 +265,7 @@ class RootComponentTest {
 
         component.onDragEntered()
 
-        assertTrue(component.dragActive.value)
+        assertTrue(component.state.value.dragActive)
     }
 
     @Test
@@ -239,7 +275,7 @@ class RootComponentTest {
 
         component.onDragExited()
 
-        assertEquals(false, component.dragActive.value)
+        assertEquals(false, component.state.value.dragActive)
     }
 
     @Test
@@ -250,7 +286,7 @@ class RootComponentTest {
 
         component.onFilesDropped(sources)
 
-        assertEquals(false, component.dragActive.value)
+        assertEquals(false, component.state.value.dragActive)
     }
 
     @Test
@@ -261,7 +297,7 @@ class RootComponentTest {
 
         component.onFilesDropped(emptyList())
 
-        assertEquals(false, component.dragActive.value)
+        assertEquals(false, component.state.value.dragActive)
         assertNull(repo.pending.value)
     }
 
@@ -386,6 +422,7 @@ class RootComponentTest {
         pendingFilesRepository: PendingFilesRepository = PendingFilesRepository(),
         filePicker: FakeFilePicker = FakeFilePicker(result = emptyList()),
         coroutineScope: CoroutineScope,
+        receiptNotifications: ReceiptNotifications = fakeReceiptNotifications(coroutineScope),
     ): RootComponent {
         val ctx = if (backDispatcher != null) {
             DefaultComponentContext(
@@ -402,6 +439,7 @@ class RootComponentTest {
             scope = coroutineScope,
         )
         return RootComponent(
+            receiptNotifications = receiptNotifications,
             componentContext = ctx,
             pendingFilesRepository = pendingFilesRepository,
             peerListFactory = { childCtx, onShowDetails, onOpenSettings ->

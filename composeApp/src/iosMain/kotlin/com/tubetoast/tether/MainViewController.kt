@@ -16,13 +16,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import platform.Foundation.NSNotificationCenter
+import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
+import platform.UIKit.UIApplicationState.UIApplicationStateActive
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
+import platform.UIKit.UIApplicationWillResignActiveNotification
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.error
 import ru.pocketbyte.kydra.log.wrapper.withTag
@@ -33,7 +39,7 @@ private val log = KydraLog.withTag(default = "Main.iOS")
 private const val SHARED_FILES_AVAILABLE_NOTIFICATION = "com.tubetoast.tether.sharedFilesAvailable"
 
 @Suppress("ktlint:standard:function-naming")
-fun MainViewController() = run {
+fun MainViewController(notifications: IosReceiptNotifications) = run {
     initLogging()
     val container = IosAppContainer(DefaultIosAppConfig())
     val lifecycle = LifecycleRegistry()
@@ -47,6 +53,20 @@ fun MainViewController() = run {
                 scope.cancel()
             }
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + exceptionHandler)
+
+            val active = MutableStateFlow(UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+            val receipts = container.receiptNotifications
+            val posting = Mutex()
+            val notificationJob = receipts.start(trackPhotoMoves = true) { receipt ->
+                // Keep the OS permission prompt off the inbound event stream.
+                scope.launch { posting.withLock { notifications.post(receipt) } }
+            }
+            scope.launch {
+                for (receipt in notifications.taps) {
+                    active.first { it }
+                    receipts.open(receipt)
+                }
+            }
 
             val reader = container.sharedPendingFilesReader
 
@@ -76,7 +96,16 @@ fun MainViewController() = run {
                 name = UIApplicationDidBecomeActiveNotification,
                 `object` = null,
                 queue = null,
-            ) { _ -> drainSharedFiles() }
+            ) { _ ->
+                active.value = true
+                drainSharedFiles()
+            }
+
+            val resignActiveObserver = NSNotificationCenter.defaultCenter.addObserverForName(
+                name = UIApplicationWillResignActiveNotification,
+                `object` = null,
+                queue = null,
+            ) { _ -> active.value = false }
 
             val willEnterForegroundObserver = NSNotificationCenter.defaultCenter.addObserverForName(
                 name = UIApplicationWillEnterForegroundNotification,
@@ -97,6 +126,8 @@ fun MainViewController() = run {
             ) { _ -> drainSharedFiles() }
 
             onDispose {
+                notificationJob.cancel()
+                NSNotificationCenter.defaultCenter.removeObserver(resignActiveObserver)
                 NSNotificationCenter.defaultCenter.removeObserver(becomeActiveObserver)
                 NSNotificationCenter.defaultCenter.removeObserver(willEnterForegroundObserver)
                 NSNotificationCenter.defaultCenter.removeObserver(didEnterBackgroundObserver)

@@ -17,8 +17,10 @@ import androidx.lifecycle.lifecycleScope
 import com.tubetoast.tether.R
 import com.tubetoast.tether.di.AppContainerProvider
 import com.tubetoast.tether.discovery.MdnsDiscovery
+import com.tubetoast.tether.transfer.AndroidReceiptNotifications
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -35,6 +37,8 @@ private const val CHANNEL_ID = "tether_foreground"
 internal const val ACTION_STOP = "com.tubetoast.tether.action.STOP"
 
 class TetherForegroundService : LifecycleService() {
+    private var receipts: Job? = null
+
     // The "running" prefix marks these as the started, attached instances —
     // distinct from the "candidate" locals fetched from the container before start().
     // @Volatile: written from IO coroutine (lifecycleScope.launch(Dispatchers.IO)),
@@ -52,6 +56,8 @@ class TetherForegroundService : LifecycleService() {
         if (!startForegroundCompat()) return
 
         val container = (application as AppContainerProvider).container
+        val notifications = AndroidReceiptNotifications(application)
+        receipts = container.receiptNotifications.start { notifications.post(it) }
         val fileServer = container.fileServer
         val mdnsDiscovery = container.mdnsDiscovery
 
@@ -129,6 +135,7 @@ class TetherForegroundService : LifecycleService() {
                 log.warn { "FileServer stop failed: ${e.message}" }
             }
         }
+        receipts?.cancel()
         runningMdnsDiscovery = null
         runningFileServer = null
         super.onDestroy()

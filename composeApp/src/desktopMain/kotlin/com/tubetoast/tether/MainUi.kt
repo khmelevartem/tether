@@ -21,6 +21,8 @@ import com.tubetoast.tether.logging.initTetherLogging
 import com.tubetoast.tether.logging.isDebugEnabled
 import com.tubetoast.tether.presentation.RootComponent
 import com.tubetoast.tether.presentation.RootScreen
+import com.tubetoast.tether.transfer.DesktopReceiptTray
+import com.tubetoast.tether.transfer.displayReceipt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.swing.Swing
@@ -28,6 +30,7 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.painterResource
 import tether.composeapp.generated.resources.Res
 import tether.composeapp.generated.resources.icon
+import java.awt.Frame
 import java.awt.event.WindowEvent
 import java.awt.event.WindowListener
 
@@ -53,6 +56,7 @@ fun main() = runBlocking {
         lifecycle.resume()
     }
 
+    val tray = DesktopReceiptTray(container.windowHolder::displayReceipt)
     application {
         ObservedSystemTheme {
             Window(
@@ -96,7 +100,17 @@ fun main() = runBlocking {
                     // docs/knowledge/compose-desktop-window-visibility.md
 
                     container.healthMonitor.start(container.appScope)
+                    val receipts = container.receiptNotifications.start { receipt ->
+                        withContext(Dispatchers.Swing) {
+                            tray.post(scope, receipt.body) {
+                                window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
+                                window.toFront()
+                                container.receiptNotifications.open(receipt)
+                            }
+                        }
+                    }
                     onDispose {
+                        receipts.cancel()
                         window.removeWindowListener(listener)
                         container.healthMonitor.stop()
                     }

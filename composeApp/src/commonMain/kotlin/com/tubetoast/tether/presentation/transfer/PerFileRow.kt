@@ -29,10 +29,7 @@ import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.unit.dp
 import com.tubetoast.tether.transfer.ByteFormatting
 import com.tubetoast.tether.transfer.FailureReason
-import com.tubetoast.tether.transfer.OpenTarget
 import com.tubetoast.tether.transfer.PerFileStatus
-import com.tubetoast.tether.transfer.actionFor
-import com.tubetoast.tether.transfer.folderFor
 import com.tubetoast.tether.ui.designsystem.BodyText
 import com.tubetoast.tether.ui.designsystem.Button
 import com.tubetoast.tether.ui.designsystem.EllipsizedText
@@ -66,7 +63,8 @@ fun PerFileRow(
     peerName: String = "",
     isOnline: Boolean = true,
     identityColor: Color = Color.Unspecified,
-    onOpenFile: (PerFileStatus.Done, OpenTarget) -> Unit = { _, _ -> },
+    openActions: List<OpenAction> = emptyList(),
+    onOpenFile: (PerFileStatus.Done, OpenAction) -> Unit = { _, _ -> },
     openHint: String? = null,
 ) {
     val colors = TetherTheme.colors
@@ -169,8 +167,7 @@ fun PerFileRow(
                 horizontalArrangement = Arrangement.spacedBy(spacing.lg, Alignment.End),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.sm),
             ) {
-                OpenButton(actionFor(listOf(status)), status.name) { onOpenFile(status, it) }
-                OpenButton(folderFor(status), status.name) { onOpenFile(status, it) }
+                openActions.forEach { action -> OpenButton(action) { onOpenFile(status, it) } }
             }
             if (openHint != null) OpenHint(openHint, Modifier.padding(horizontal = spacing.sm))
         }
@@ -179,18 +176,10 @@ fun PerFileRow(
 
 @Composable
 internal fun OpenButton(
-    target: OpenTarget?,
-    filename: String,
-    folderDescription: String = "Open folder containing $filename",
-    onOpen: (OpenTarget) -> Unit,
+    action: OpenAction,
+    onOpen: (OpenAction) -> Unit,
 ) {
-    val (label, description) = when (target) {
-        is OpenTarget.File -> "Open file" to "Open $filename"
-        is OpenTarget.Folder -> "Open folder" to folderDescription
-        OpenTarget.Photos -> "Open Photos" to "Open Photos"
-        OpenTarget.Details, null -> return
-    }
-    Button(label = label, onClick = { onOpen(target) }, contentDescription = description)
+    Button(label = action.label, onClick = { onOpen(action) }, contentDescription = action.description)
 }
 
 @Composable
