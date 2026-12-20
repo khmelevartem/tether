@@ -32,4 +32,5 @@ RC=$?
 set -e
 
 [ $RC -eq 0 ] && echo "PASS: multi-file send — 3/3 sent, all byte-identical" || echo "FAIL: multi-file send"
+smoke_check_receipt "$M1" "$M2" "$M3"
 export M1 M2 M3

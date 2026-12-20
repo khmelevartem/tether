@@ -19,6 +19,7 @@ import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.toPeerIdentity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -90,6 +91,7 @@ class TetherCommand :
         val dir = configDir
         var ephemeralTempDir: java.io.File? = null
         val container: CliAppContainer
+        val transferOutput: CliTransferOutput
         try {
             container = CliAppContainer(
                 if (dir != null) {
@@ -121,6 +123,10 @@ class TetherCommand :
             echo("=== Tether debug runner ===")
             echo("device : $deviceName")
 
+            transferOutput = CliTransferOutput(container.discoveredDevicesStore::nameFor, System.out)
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                container.inboundUpdates.events.collect(transferOutput::receive)
+            }
             val handle = try {
                 container.startBackendOrFail()
             } catch (e: BackendStartException.FileServer) {
@@ -156,7 +162,7 @@ class TetherCommand :
             discovery.discoveredDevices
                 .map { peersIds(it) }
                 .distinctUntilChanged()
-                .collect { ids -> echo("[peers] $ids") }
+                .collect { ids -> transferOutput.line("[peers] $ids") }
         }
 
         val cliScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -197,6 +203,8 @@ class TetherCommand :
                         peers = discovery.discoveredDevices.value,
                         peerName = tokens[1],
                         paths = tokens.drop(2).map { Path.of(it) },
+                        output = transferOutput::line,
+                        rawOutput = transferOutput::progress,
                         onActiveEngine = { activeEngineRef.set(it) },
                     )
                     lastExit = result.toExitCode()
@@ -210,6 +218,8 @@ class TetherCommand :
                         engineRegistry = container.peerTransferEngineRegistry,
                         peers = discovery.discoveredDevices.value,
                         peerName = tokens[1],
+                        output = transferOutput::line,
+                        rawOutput = transferOutput::progress,
                         onActiveEngine = { activeEngineRef.set(it) },
                     )
                     lastExit = result.toExitCode()
@@ -254,13 +264,14 @@ suspend fun handleSend(
 
     val sources = paths.map { JvmPathFileSource(it) }
     val engine = engineRegistry.engineFor(peer.toPeerIdentity())
-    // A fresh `send` discards any prior terminal state; without this the engine sits in
-    // Sent/Error/Cancelled and startOutbound silently no-ops. `retry` reads the terminal
-    // *before* this path runs and so is unaffected.
-    if (engine.state.value.isTerminal()) engine.onDismiss()
+    engine.onDismiss()
+    if (!engine.startOutbound(sources)) {
+        output("[send] ERROR: peer '$peerName' is busy")
+        return CliBatchResult.Failed
+    }
     onActiveEngine(engine)
     return try {
-        runEngineAndRender(engine, sources, output, errorOutput, rawOutput, timeSource) { engine.startOutbound(it) }
+        awaitAndRenderTerminal(engine, output, errorOutput, rawOutput, timeSource)
     } finally {
         onActiveEngine(null)
     }
@@ -313,19 +324,6 @@ suspend fun handleRetry(
     } finally {
         onActiveEngine(null)
     }
-}
-
-private suspend fun runEngineAndRender(
-    engine: PeerTransferEngine,
-    sources: List<com.tubetoast.tether.transfer.FileSource>,
-    output: (String) -> Unit,
-    errorOutput: (String) -> Unit,
-    rawOutput: (String) -> Unit,
-    timeSource: TimeSource,
-    startFn: (List<com.tubetoast.tether.transfer.FileSource>) -> Unit,
-): CliBatchResult {
-    startFn(sources)
-    return collectUntilTerminal(engine.state, output, errorOutput, rawOutput, timeSource)
 }
 
 private suspend fun awaitAndRenderTerminal(

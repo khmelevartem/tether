@@ -49,4 +49,5 @@ RC=$?
 set -e
 
 [ $RC -eq 0 ] && echo "PASS: single-file send — $SEND1_NAME byte-identical" || echo "FAIL: single-file send"
+smoke_check_receipt "$SEND1_NAME"
 export SEND1_NAME SEND1_SRC LOG_B JPID_B

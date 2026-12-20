@@ -38,6 +38,24 @@ IOS_UDID_FILE="$SMOKE_DIR/ios.udid"
 SMOKE_SEND_PREFIX="smoke-$SMOKE_ID"
 DOWNLOADS_B="${DOWNLOADS_B:-$HOME/Downloads/Tether}"
 
+smoke_check_receipt() {
+  local expected actual file i
+  expected=$(
+    echo "[receive] start — $# from SmokeMacA"
+    for file in "$@"; do echo "[receive] ${file##*/}  done from SmokeMacA"; done
+    echo "[receive] done — $#/$# received from SmokeMacA"
+  )
+  for i in 1 2 3; do
+    actual=$(grep '^\[receive\]' "$LOG_B" | tail -n "$(( $# + 2 ))" || true)
+    if [ "$actual" = "$expected" ]; then
+      echo "PASS: CLI B reported $#/$# received from SmokeMacA"
+      return
+    fi
+    sleep 1
+  done
+  echo "FAIL: unexpected CLI B receipt — $actual"
+}
+
 # Kill every smoke CLI java process launched from THIS worktree's jar, plus the FIFO keepers.
 # Scoped to the worktree jar path, so a concurrent run in another worktree is left untouched.
 smoke_kill_instances() {

@@ -112,7 +112,7 @@ CLI A stays alive through the Android and iOS blocks (they need it for cross-dis
 
 ### Block 3: Desktop ↔ Desktop send (via CLI)
 
-**Important:** send must go via the CLI `send` command, not via `curl POST /upload`.
+Use the CLI `send` command. In scenarios 3.1 and 3.2, verify that B prints a `[receive]` start line naming A, one completion per file in order and a matching final count.
 
 Scenario 3.1 starts CLI B (`SmokeMacB`) and waits for mutual mDNS discovery; 3.2 and 3.3 assume B is still alive. Each scenario is independently re-runnable (re-running 3.2 or 3.3 alone requires B to already be running).
 
