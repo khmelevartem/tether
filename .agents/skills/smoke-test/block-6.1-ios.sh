@@ -12,8 +12,10 @@ UDID=$(xcrun simctl list devices available \
   | awk -F '[()]' -v n="$IOS_DEVICE" '$0 ~ n && $0 !~ /unavailable/ { print $2; exit }')
 echo "$UDID" > "$IOS_UDID_FILE"
 
-set +e; xcrun simctl boot "$UDID" 2>/dev/null; set -e
-open -a Simulator
+xcrun simctl bootstatus "$UDID" -b
+if ! open -a Simulator; then
+  echo "INFO: Simulator window unavailable — continuing headless with simctl" >&2
+fi
 
 IOS_DERIVED=build/ios
 IOS_APP="$IOS_DERIVED/Build/Products/Debug-iphonesimulator/Tether.app"
