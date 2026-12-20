@@ -148,9 +148,14 @@ class PhotosUploadStorageDecoratorTest {
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
         decorator.writeBody(ByteReadChannel.Empty, handle)
-        decorator.commit(handle)
+        var moved = false
+        decorator.commit(handle) {
+            assertEquals(listOf(handle.destination), deletedPaths)
+            moved = true
+        }
         advanceUntilIdle()
 
+        assertTrue(moved)
         assertEquals(1, fakeLibrary.saveCallCount)
         assertFalse(fakeLibrary.requestAuthCalled)
         assertEquals(listOf("/tmp/photo.jpg"), deletedPaths)
@@ -451,7 +456,7 @@ private class FakeUploadStorage(
         return bytesWritten
     }
 
-    override fun commit(handle: UploadHandle) {
+    override fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit) {
         commitCalled = true
     }
 

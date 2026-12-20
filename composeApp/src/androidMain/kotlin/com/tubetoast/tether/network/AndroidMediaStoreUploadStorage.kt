@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.ContentValues
 import android.net.Uri
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +34,14 @@ internal class AndroidMediaStoreUploadStorage(
         val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: error("MediaStore: failed to insert row for '$relativePath'")
         log.info { "reserved MediaStore row for '$relativePath' → $uri" }
-        return UploadHandle(destination = uri.toString(), createdDirs = emptyList())
+        val folders = mediaRelativePath.split('/').runningReduce { path, next -> "$path/$next" }.drop(1)
+        return UploadHandle(
+            destination = uri.toString(),
+            createdDirs = emptyList(),
+            savedFolders = folders.map {
+                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:$it").toString()
+            },
+        )
     }
 
     override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long {
@@ -53,7 +61,7 @@ internal class AndroidMediaStoreUploadStorage(
         return bytesWritten
     }
 
-    override fun commit(handle: UploadHandle) {
+    override fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit) {
         val uri = Uri.parse(handle.destination)
         val updated = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
         contentResolver.update(uri, updated, null, null)

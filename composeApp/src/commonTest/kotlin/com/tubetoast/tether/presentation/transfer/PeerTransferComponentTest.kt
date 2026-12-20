@@ -17,6 +17,7 @@ import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PendingFilesRepository
 import com.tubetoast.tether.transfer.PickKind
+import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.fakeBatchSender
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +84,7 @@ class PeerTransferComponentTest {
             pendingFilesRepository = pendingFilesRepository,
             filePicker = filePicker,
             conflictRelay = conflictRelay,
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = FakeFileTransferPreferences(),
             onPeerChosen = onPeerChosen,
         )
@@ -275,6 +277,7 @@ class PeerTransferComponentTest {
             pendingFilesRepository = repo,
             filePicker = picker,
             conflictRelay = relay,
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = FakeFileTransferPreferences(),
             onPeerChosen = {},
         )
@@ -346,6 +349,7 @@ class PeerTransferComponentTest {
             pendingFilesRepository = repo,
             filePicker = picker,
             conflictRelay = PeerConflictRelay(),
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = prefs,
             onPeerChosen = {},
         )
@@ -503,6 +507,7 @@ class PeerTransferComponentTest {
             pendingFilesRepository = PendingFilesRepository(),
             filePicker = FakeFilePicker(result = emptyList()),
             conflictRelay = PeerConflictRelay(),
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = FakeFileTransferPreferences(),
             onPeerChosen = {},
         )
@@ -525,6 +530,7 @@ class PeerTransferComponentTest {
             pendingFilesRepository = PendingFilesRepository(),
             filePicker = FakeFilePicker(result = emptyList()),
             conflictRelay = PeerConflictRelay(),
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = FakeFileTransferPreferences(),
             onPeerChosen = {},
         )

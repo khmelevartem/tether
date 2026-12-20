@@ -66,6 +66,7 @@ internal data class UploadHandle(
     val destination: String,
     /** Parent dirs created alongside this handle, ordered child→parent for deletion. */
     val createdDirs: List<String>,
+    val savedFolders: List<String> = emptyList(),
 )
 
 internal typealias OnWrite = suspend (bytesWritten: Long) -> Unit
@@ -81,7 +82,7 @@ internal interface UploadStorage {
      * Called exactly once on the success path, after the route confirms the body is complete
      * and decides not to abort. Mutually exclusive with [abort] for a given handle. Default no-op.
      */
-    fun commit(handle: UploadHandle) = Unit
+    fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit = {}) = Unit
 
     fun abort(handle: UploadHandle)
 }
@@ -241,15 +242,20 @@ internal fun Application.installFileServerRoutes(
                         lost = body.closedCause != null || (expected != null && bytesWritten < expected)
                         body.closedCause?.let { throw it }
                         if (lost) error("FileServer: incomplete upload — got $bytesWritten of $expected bytes")
-                        val commit = {
+                        if (receiver == null) {
                             storage.commit(resolved)
                             uploadComplete = true
-                        }
-                        if (receiver == null) {
-                            commit()
                         } else {
-                            val event = ReceiveEvent.FileCompleted(relativePath, resolved.destination, bytesWritten)
-                            receiver.commitInbound(event, commit)
+                            val event = ReceiveEvent.FileCompleted(
+                                relativePath,
+                                resolved.destination,
+                                bytesWritten,
+                                resolved.savedFolders,
+                            )
+                            receiver.commitInbound(event) {
+                                storage.commit(resolved) { receiver.movedToPhotos(event.file) }
+                                uploadComplete = true
+                            }
                         }
                         return bytesWritten
                     }

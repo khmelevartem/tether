@@ -477,7 +477,7 @@ class FileServerTest {
                 return bytes.size.toLong()
             }
 
-            override fun commit(handle: UploadHandle) {
+            override fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit) {
                 error("simulated commit failure")
             }
 

@@ -13,12 +13,15 @@ import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.transfer.FilePicker
 import com.tubetoast.tether.transfer.FileSource
+import com.tubetoast.tether.transfer.OpenTarget
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.Pending
 import com.tubetoast.tether.transfer.PendingFilesRepository
 import com.tubetoast.tether.transfer.PendingFilesSummary
+import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.transfer.PickKind
+import com.tubetoast.tether.transfer.ReceivedFiles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +47,7 @@ class PeerTransferComponent(
     private val scope: CoroutineScope,
     private val pendingFilesRepository: PendingFilesRepository,
     private val filePicker: FilePicker,
+    private val receivedFiles: ReceivedFiles,
     private val conflictRelay: PeerConflictRelay,
     private val fileTransferPreferences: FileTransferPreferences,
     private val onPeerChosen: (PeerTransferComponent) -> Unit,
@@ -53,6 +57,7 @@ class PeerTransferComponent(
 
     internal fun updatePeer(peer: Peer) {
         require(peer.id == peerId) { "updatePeer must not change peer identity" }
+        onOfflineDismiss = null
         mutablePeer.update { peer }
     }
 
@@ -64,6 +69,7 @@ class PeerTransferComponent(
     }
 
     private val showDetailsCallback = onShowDetails
+    private var onOfflineDismiss: (() -> Unit)? = null
     private val expanded = MutableStateFlow(false)
     private val largeConfirm = MutableStateFlow<PendingLargeConfirm?>(null)
 
@@ -89,6 +95,9 @@ class PeerTransferComponent(
                 PeerCardState(
                     transfer = transfer,
                     expanded = exp,
+                    openFailure = it.openFailure?.takeIf { failure ->
+                        it.transfer === transfer || (failure.file != null && failure.file in transfer.perFileList())
+                    },
                     largeConfirm = confirm,
                     isOnline = peer.isOnline,
                     device = peer.device,
@@ -100,9 +109,11 @@ class PeerTransferComponent(
     fun startOutbound(sources: List<FileSource>) = engine.startOutbound(sources)
 
     fun onCardClick() {
-        if (engine.state.value !is PeerTransferState.Idle) return
-
         val pending = pendingFilesRepository.pending.value
+        if (engine.state.value !is PeerTransferState.Idle) {
+            if (pending != null) conflictRelay.reportBusyTap(peerId)
+            return
+        }
         if (pending != null) {
             sendOrConfirmLarge(pending.sources, clearOnSuccess = pending)
             return
@@ -185,7 +196,31 @@ class PeerTransferComponent(
 
     fun onCancelFile(name: String) = engine.onCancelFile(name)
 
-    fun onDismiss() = engine.onDismiss()
+    fun onOpenFiles(target: OpenTarget, file: PerFileStatus.Done? = null) {
+        val transfer = engine.state.value
+        scope.launch {
+            val hint = receivedFiles.open(target)
+            mutableState.update { state ->
+                if (state.transfer === transfer || (file != null && file in state.transfer.perFileList())) {
+                    state.copy(openFailure = hint?.let { OpenFailure(it, file) })
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    internal fun retainOfflineReceipt(onDismiss: () -> Unit): Boolean {
+        if (!engine.state.value.isInbound) return false
+        mutablePeer.update { it.copy(isOnline = false) }
+        onOfflineDismiss = onDismiss
+        return true
+    }
+
+    fun onDismiss() {
+        engine.onDismiss()
+        if (engine.state.value is PeerTransferState.Idle) onOfflineDismiss?.invoke()
+    }
 
     fun toggleExpanded() = expanded.update { !it }
 

@@ -1,8 +1,8 @@
 package com.tubetoast.tether.presentation.peercard
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,16 +14,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.unit.dp
+import com.tubetoast.tether.presentation.transfer.OpenButton
+import com.tubetoast.tether.presentation.transfer.OpenHint
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.transfer.Direction
 import com.tubetoast.tether.transfer.PeerTransferState
+import com.tubetoast.tether.transfer.PerFileStatus
+import com.tubetoast.tether.transfer.actionFor
 import com.tubetoast.tether.ui.designsystem.BodyText
 import com.tubetoast.tether.ui.designsystem.Button
 import com.tubetoast.tether.ui.designsystem.DismissCloseButton
@@ -60,14 +64,6 @@ internal fun PeerCardSent(
     )
 }
 
-/**
- * @param deepLinkHint Platform-specific copy shown when the OS deep-link to the saved folder fails.
- *   Defaults to the Desktop JVM copy; per-platform wiring is deferred — see TODO below.
- * @param showDeepLinkHint Whether to render the hint. Defaults to false; set to true by the call
- *   site on deep-link failure once the OS deep-link mechanism is wired per platform.
- *   TODO(#195): per-platform OS deep-link attempt — if call fails, pass showDeepLinkHint = true
- *   so the platform-specific inline hint from UX brief §State 6 renders.
- */
 @Composable
 internal fun PeerCardReceived(
     state: PeerTransferState.Received,
@@ -75,8 +71,7 @@ internal fun PeerCardReceived(
     callbacks: PeerCardCallbacks,
     modifier: Modifier = Modifier,
     isPaired: Boolean = false,
-    deepLinkHint: String = "Open file manager → Downloads → Tether",
-    showDeepLinkHint: Boolean = false,
+    openHint: String? = null,
 ) {
     val peerName = device.name
 
@@ -95,32 +90,26 @@ internal fun PeerCardReceived(
 
         BodyText(
             text = receivedCardCopy(state, device),
-            modifier = if (state.partialReason == null) {
-                Modifier
-                    .clickable { callbacks.onOpenFiles() }
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "Open files received from $peerName"
-                    }
-            } else {
-                Modifier
-            },
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
         )
-
-        if (showDeepLinkHint) {
-            LabelText(text = deepLinkHint)
-        }
-
-        Row(
+        val files = state.perFile.filterIsInstance<PerFileStatus.Done>()
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalArrangement = Arrangement.spacedBy(TetherTheme.spacing.lg, Alignment.End),
         ) {
+            OpenButton(
+                target = actionFor(files),
+                filename = files.singleOrNull()?.name.orEmpty(),
+                folderDescription = "Open folder for files from $peerName",
+                onOpen = callbacks.onOpenFiles,
+            )
             Button(
                 label = "Show details →",
                 onClick = callbacks.onShowDetails,
                 contentDescription = "Show transfer details for $peerName",
             )
         }
+        if (openHint != null) OpenHint(openHint)
     }
 }
 
@@ -311,6 +300,40 @@ private fun PreviewSentPartialUnreadable(@PreviewParameter(Themes::class) dark: 
     PreviewSurface(darkTheme = dark) {
         PeerCardSent(
             state = TransferPreviewFixtures.sentPartialUnreadable,
+            device = TransferPreviewFixtures.device,
+            callbacks = previewCallbacks(),
+        )
+    }
+
+@Preview(name = "PeerCardReceived — Mixed")
+@Composable
+private fun PreviewReceivedMixed(@PreviewParameter(Themes::class) dark: Boolean) =
+    PreviewSurface(darkTheme = dark) {
+        PeerCardReceived(
+            state = TransferPreviewFixtures.receivedMixed,
+            device = TransferPreviewFixtures.device,
+            callbacks = previewCallbacks(),
+        )
+    }
+
+@Preview(name = "PeerCardReceived — SingleFailure")
+@Composable
+private fun PreviewReceivedSingleFailure(@PreviewParameter(Themes::class) dark: Boolean) =
+    PreviewSurface(darkTheme = dark) {
+        PeerCardReceived(
+            state = TransferPreviewFixtures.receivedSingle,
+            device = TransferPreviewFixtures.device,
+            openHint = TransferPreviewFixtures.openFailure,
+            callbacks = previewCallbacks(),
+        )
+    }
+
+@Preview(name = "PeerCardReceived — Photos")
+@Composable
+private fun PreviewReceivedPhotos(@PreviewParameter(Themes::class) dark: Boolean) =
+    PreviewSurface(darkTheme = dark) {
+        PeerCardReceived(
+            state = TransferPreviewFixtures.receivedPhotos,
             device = TransferPreviewFixtures.device,
             callbacks = previewCallbacks(),
         )

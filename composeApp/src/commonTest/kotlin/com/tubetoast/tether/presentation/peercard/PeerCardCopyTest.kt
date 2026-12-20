@@ -78,7 +78,17 @@ class PeerCardCopyTest {
             perFile = emptyList(),
             partialReason = null,
         )
-        assertEquals("Received 5 files from Alice — tap to open", receivedCardCopy(state, device))
+        assertEquals("Received 5 files from Alice", receivedCardCopy(state, device))
+    }
+
+    @Test
+    fun receivedSingleAndPartialCopy() {
+        val state = PeerTransferState.Received(1, 1, emptyList(), null)
+        assertEquals("Received 1 file from Alice", receivedCardCopy(state, device))
+        val skipped = state.copy(total = 2, partialReason = PartialOutcome.FilesUnreadable(1))
+        assertEquals("Received 1 file from Alice — some files couldn't be read.", receivedCardCopy(skipped, device))
+        val failed = skipped.copy(partialReason = PartialOutcome.ReceiverWriteFailed)
+        assertEquals("Received 1 file from Alice — some files couldn't be saved.", receivedCardCopy(failed, device))
     }
 
     @Test

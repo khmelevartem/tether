@@ -17,6 +17,7 @@ import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PendingFilesRepository
 import com.tubetoast.tether.transfer.PerFileStatus
+import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.ReceiverWriteFailedException
 import com.tubetoast.tether.transfer.fakeBatchSender
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +76,7 @@ class TransferDetailsComponentTest {
             pendingFilesRepository = PendingFilesRepository(),
             filePicker = FakeFilePicker(result = emptyList()),
             conflictRelay = PeerConflictRelay(),
+            receivedFiles = ReceivedFiles { null },
             fileTransferPreferences = FakeFileTransferPreferences(),
             onPeerChosen = {},
         )

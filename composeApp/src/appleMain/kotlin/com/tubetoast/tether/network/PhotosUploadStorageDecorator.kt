@@ -59,12 +59,12 @@ internal class PhotosUploadStorageDecorator(
     override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long =
         delegate.writeBody(body, handle, onProgress)
 
-    override fun commit(handle: UploadHandle) {
+    override fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit) {
         delegate.commit(handle)
         val destination = handle.destination
         backgroundScope.launch {
             try {
-                trySaveToPhotos(destination)
+                trySaveToPhotos(destination, onMovedToPhotos)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -75,7 +75,7 @@ internal class PhotosUploadStorageDecorator(
 
     override fun abort(handle: UploadHandle) = delegate.abort(handle)
 
-    private suspend fun trySaveToPhotos(destination: String) {
+    private suspend fun trySaveToPhotos(destination: String, onMoved: suspend () -> Unit) {
         if (!saveToGallery()) return
         val mediaType = detectMediaType(destination) ?: return
         if (!resolveAuthorization()) return
@@ -83,6 +83,7 @@ internal class PhotosUploadStorageDecorator(
         if (success) {
             log.info { "Photos: saved ${destination.substringAfterLast('/')}" }
             deleteFile(destination)
+            onMoved()
         } else {
             log.warn {
                 "Photos: save failed for ${destination.substringAfterLast('/')} — file stays in Files"

@@ -16,8 +16,10 @@ import com.tubetoast.tether.preferences.FileTransferPreferences
 import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.transfer.AndroidFilePicker
 import com.tubetoast.tether.transfer.AndroidPickerCoordinator
+import com.tubetoast.tether.transfer.AndroidReceivedFiles
 import com.tubetoast.tether.transfer.DefaultTransferActivityTracker
 import com.tubetoast.tether.transfer.FilePicker
+import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.TransferActivityTracker
 import okio.Path.Companion.toOkioPath
 
@@ -71,5 +73,6 @@ class AndroidAppContainer(
         appContext = application,
     )
 
+    override val receivedFiles: ReceivedFiles by lazy { AndroidReceivedFiles(application) }
     override val filePicker: FilePicker = androidFilePicker
 }
