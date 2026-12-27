@@ -8,6 +8,7 @@ import com.sun.jna.Function
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.Structure
 import java.lang.reflect.Proxy
 import java.nio.charset.StandardCharsets
 import java.util.Collections
@@ -44,6 +45,16 @@ internal object Foundation {
 
     fun invoke(id: ID?, selector: String?, vararg args: Any?): ID =
         invoke(id, createSelector(selector), *args)
+
+    fun invokeDouble(id: ID, selector: String): Double =
+        myObjcMsgSend.invokeDouble(arrayOf(id, createSelector(selector)))
+
+    @Structure.FieldOrder("width", "height")
+    class NSSize(
+        @JvmField var width: Double,
+        @JvmField var height: Double,
+    ) : Structure(),
+        Structure.ByValue
 
     fun isNil(id: ID?): Boolean = id == null || ID.NIL == id
 

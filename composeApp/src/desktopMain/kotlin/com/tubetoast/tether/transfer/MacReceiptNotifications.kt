@@ -5,10 +5,14 @@ import com.sun.jna.Pointer
 import com.tubetoast.tether.platform.mac.Foundation
 import com.tubetoast.tether.platform.mac.Foundation.invoke
 import com.tubetoast.tether.platform.mac.ID
+import org.jetbrains.compose.resources.getDrawableResourceBytes
+import org.jetbrains.compose.resources.getSystemResourceEnvironment
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.info
 import ru.pocketbyte.kydra.log.warn
 import ru.pocketbyte.kydra.log.wrapper.withTag
+import tether.composeapp.generated.resources.Res
+import tether.composeapp.generated.resources.icon
 import java.awt.EventQueue
 import java.util.UUID
 
@@ -16,6 +20,14 @@ private val log = KydraLog.withTag(default = "MacReceiptNotifications")
 
 internal class MacReceiptNotifications {
     private val actions = mutableMapOf<String, (() -> Unit)?>()
+
+    internal fun menuBarImage(png: ByteArray, side: Double): ID {
+        val data = invoke("NSData", "dataWithBytes:length:", png, png.size.toLong())
+        val image = invoke(invoke("NSImage", "alloc"), "initWithData:", data)
+        invoke(image, "autorelease")
+        invoke(image, "setSize:", Foundation.NSSize(side, side))
+        return image
+    }
 
     private fun open(source: ID) {
         val id = Foundation.toStringViaUTF8(invoke(source, "identifier")) ?: return
@@ -50,10 +62,15 @@ internal class MacReceiptNotifications {
         }
     }
 
+    suspend fun display(body: String, open: () -> Unit): AutoCloseable {
+        val png = getDrawableResourceBytes(getSystemResourceEnvironment(), Res.drawable.icon)
+        return display(body, open) { center, notification -> deliver(center, notification, png) }
+    }
+
     fun display(
         body: String,
         open: () -> Unit,
-        deliver: (ID, ID) -> AutoCloseable = ::deliver,
+        deliver: (ID, ID) -> AutoCloseable,
     ): AutoCloseable {
         val pool = Foundation.NSAutoreleasePool()
         try {
@@ -105,7 +122,7 @@ internal class MacReceiptNotifications {
     }
 
     // AWT tray icons replace the center delegate on creation and clear it on disposal.
-    private fun deliver(center: ID, notification: ID): AutoCloseable {
+    private fun deliver(center: ID, notification: ID, png: ByteArray): AutoCloseable {
         if (Foundation.isNil(center)) {
             log.warn { "Notification Center unavailable, showing a menu bar icon" }
         } else {
@@ -114,11 +131,12 @@ internal class MacReceiptNotifications {
         lateinit var icon: AutoCloseable
         Foundation.executeOnMainThread(withAutoreleasePool = true, waitUntilDone = true) {
             val bar = invoke("NSStatusBar", "systemStatusBar")
+            val image = menuBarImage(png, Foundation.invokeDouble(bar, "thickness"))
             val item = invoke(invoke(bar, "statusItemWithLength:", -2.0), "retain")
             val button = invoke(item, "button")
             invoke(button, "setIdentifier:", invoke(notification, "identifier"))
             invoke(button, "setToolTip:", invoke(notification, "informativeText"))
-            invoke(button, "setImage:", invoke(invoke("NSApplication", "sharedApplication"), "applicationIconImage"))
+            invoke(button, "setImage:", image)
             invoke(button, "setTarget:", delegate)
             invoke(button, "setAction:", clickSelector)
             icon = AutoCloseable {

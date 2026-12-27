@@ -18,7 +18,7 @@ import kotlin.time.Duration.Companion.seconds
 private val log = KydraLog.withTag(default = "DesktopReceiptTray")
 
 internal class DesktopReceiptTray(
-    private val display: (String, () -> Unit) -> AutoCloseable?,
+    private val display: suspend (String, () -> Unit) -> AutoCloseable?,
 ) {
     // AWT delivers the action to the icon, without identifying which message was clicked.
     private val recent = ArrayDeque<Job>()

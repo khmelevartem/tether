@@ -11,7 +11,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.jetbrains.compose.resources.getDrawableResourceBytes
+import org.jetbrains.compose.resources.getSystemResourceEnvironment
 import org.junit.Assume.assumeTrue
+import tether.composeapp.generated.resources.Res
+import tether.composeapp.generated.resources.icon
 import java.awt.AWTException
 import java.awt.EventQueue
 import kotlin.test.Test
@@ -20,6 +24,27 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DesktopReceiptTrayTest {
+    @Test
+    fun `Mac receipt icon fits the menu bar and keeps the transparent high resolution artwork`() = runTest {
+        assumeTrue(desktopPlatform == DesktopPlatform.MacOs)
+        val png = getDrawableResourceBytes(getSystemResourceEnvironment(), Res.drawable.icon)
+        com.sun.jna.NativeLibrary
+            .getInstance("AppKit")
+        val pool = Foundation.NSAutoreleasePool()
+        try {
+            val side = 22.0
+            val image = MacReceiptNotifications().menuBarImage(png, side)
+            val size = invoke(image, "valueForKey:", Foundation.nsString("size"))
+            val expected = invoke("NSValue", "valueWithSize:", Foundation.NSSize(side, side))
+            assertTrue(invoke(size, "isEqualToValue:", expected).booleanValue())
+            val bitmap = invoke(invoke(image, "representations"), "firstObject")
+            assertTrue(invoke(bitmap, "hasAlpha").booleanValue())
+            assertTrue(invoke(bitmap, "pixelsWide").toInt() >= side * 2)
+        } finally {
+            pool.drain()
+        }
+    }
+
     @Test
     fun `Mac notification center activation opens its original receipt once and releases the delegate`() {
         assumeTrue(desktopPlatform == DesktopPlatform.MacOs)
