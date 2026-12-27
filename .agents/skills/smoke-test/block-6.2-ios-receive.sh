@@ -113,7 +113,6 @@ xcrun simctl spawn "$UDID" log show \
   --predicate 'process == "Tether"' \
   --style syslog --last 5m 2>/dev/null > "$IOS_LOG_BEFORE" || true
 
-# Send .txt to iOS peer; wait for [send] done.
 DONE_BEFORE_TXT=$(grep -c '^\[send\] done' "$LOG_A" 2>/dev/null || true)
 DONE_BEFORE_TXT="${DONE_BEFORE_TXT:-0}"
 echo "send \"$IOS_NAME\" $TXT_SRC" > "$FIFO_A" &
@@ -125,12 +124,9 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
-# Locate app data container.
 CONTAINER=$(xcrun simctl get_app_container "$UDID" "$IOS_BUNDLE_ID" data 2>/dev/null || true)
-# Non-media files land directly in Documents/ (not in a Tether subdirectory).
 DOCS_DIR="$CONTAINER/Documents"
 
-# Assert .txt: must be present in Documents/ and byte-identical.
 if [ "$TXT_DONE" -eq 0 ]; then
   echo "FAIL: iOS receive .txt — [send] done not seen in CLI A log"
 elif [ -z "$CONTAINER" ]; then

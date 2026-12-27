@@ -9,6 +9,7 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import com.tubetoast.tether.network.AndroidMediaStoreUploadStorage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -70,11 +71,7 @@ class AndroidSaveLocationPicker(
             val tree = Uri.parse(path)
             val name = writableFolderName(tree)
             val id = DocumentsContract.getTreeDocumentId(tree)
-            if (tree.authority == "com.android.externalstorage.documents" && id.startsWith("primary:")) {
-                id.substringAfter(':').ifBlank { name }
-            } else {
-                name
-            }
+            AndroidMediaStoreUploadStorage.primaryPath(tree, id) ?: name
         }
     }
 

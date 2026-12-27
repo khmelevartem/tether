@@ -60,7 +60,7 @@ class ReceiptNotifications(
                     val receipt = ReceiptNotification(
                         id = Uuid.random().toString(),
                         body = body(state, nameFor(peer.id) ?: sender),
-                        target = actionFor(files) ?: return@collect,
+                        target = OpenTarget.forFiles(files) ?: return@collect,
                         files = files,
                     )
                     if (trackPhotoMoves && receipt.target != OpenTarget.Photos) {
@@ -74,7 +74,7 @@ class ReceiptNotifications(
                     val index = recent.indexOfFirst { receipt -> receipt.files.any { it === event.file } }
                     if (index < 0) return@collect
                     val files = recent[index].files.map { if (it === event.file) it.copy(inPhotos = true) else it }
-                    val target = actionFor(files) ?: return@collect
+                    val target = OpenTarget.forFiles(files) ?: return@collect
                     val updated = recent[index].copy(files = files, target = target, isUpdate = true)
                     if (target == OpenTarget.Photos) recent.removeAt(index) else recent[index] = updated
                     post(updated)

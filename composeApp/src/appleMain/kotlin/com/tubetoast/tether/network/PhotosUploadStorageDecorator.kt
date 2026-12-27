@@ -26,14 +26,7 @@ import ru.pocketbyte.kydra.log.wrapper.withTag
 private val log = KydraLog.withTag(default = "Tether.PhotosSave")
 
 /**
- * On a confirmed-successful Photos save the source file is deleted from Documents/Tether (move
- * semantics). Anything that cannot reach Photos — toggle off, non-media, auth denied, save
- * failure — stays in Files.
- *
- * @param mediaClassifier maps a file-path extension to [MediaType], or null if not media.
- *   Defaults to the UTType-based implementation; override in tests to avoid the live
- *   UTType database which is absent in the headless KN test runner.
- * @param deleteFile removes the source file after a confirmed save; override in tests.
+ * Keep the original in Files until Photos confirms the save.
  */
 internal class PhotosUploadStorageDecorator(
     private val delegate: UploadStorage,

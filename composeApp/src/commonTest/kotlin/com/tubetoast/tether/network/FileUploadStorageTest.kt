@@ -149,7 +149,7 @@ internal suspend fun UploadStorage.writeBody(
 ): Long {
     val sink = openSink(handle)
     return try {
-        streamUploadBody(body, onProgress) { bytes, length -> sink.write(bytes, length) }
+        UploadRequest.streamBody(body, onProgress) { bytes, length -> sink.write(bytes, length) }
     } finally {
         sink.close()
     }

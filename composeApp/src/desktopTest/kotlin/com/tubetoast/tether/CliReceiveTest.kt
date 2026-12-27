@@ -20,7 +20,8 @@ import kotlin.test.assertTrue
 class CliReceiveTest {
     private val bytes = ByteArrayOutputStream()
     private val names = mutableMapOf("a" to "Phone", "b" to "Mac\r\n")
-    private val output = CliTransferOutput(names::get, PrintStream(bytes, true, Charsets.UTF_8))
+    private val stream = PrintStream(bytes, true, Charsets.UTF_8)
+    private val output = CliTransferOutput(names::get, stream::println, stream::print)
 
     private fun emit(id: String, event: ReceiveEvent, state: PeerTransferState = PeerTransferState.Idle) =
         output.receive(InboundUpdate(PeerIdentity(id), event, state))
@@ -78,9 +79,8 @@ class CliReceiveTest {
 
     @Test
     fun `interleaved transfers retain their sender and print exactly one safe line per event`() {
-        output.progress("\r[send] progress")
+        output.progress("[send] progress")
         emit("a", ReceiveEvent.Started(2))
-        output.progress("\n")
         emit("b", ReceiveEvent.Started(1))
         names.clear()
         emit("a", ReceiveEvent.FileCompleted("one.txt", "/one.txt", 1))
@@ -105,6 +105,13 @@ class CliReceiveTest {
             ),
             bytes.toString(Charsets.UTF_8).trim().lines(),
         )
+    }
+
+    @Test
+    fun `progress uses one carriage return even when a file name contains control characters`() {
+        output.progress("[send] file\r\nname")
+        output.line("[send] done")
+        assertEquals("\r[send] file??name\n[send] done", bytes.toString(Charsets.UTF_8).trimEnd())
     }
 
     @Test

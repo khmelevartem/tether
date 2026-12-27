@@ -38,6 +38,18 @@ IOS_UDID_FILE="$SMOKE_DIR/ios.udid"
 SMOKE_SEND_PREFIX="smoke-$SMOKE_ID"
 DOWNLOADS_B="${DOWNLOADS_B:-$HOME/Downloads/Tether}"
 
+smoke_android_receipt() {
+  local serial="$1" source="$2" name="${2##*/}" path quoted
+  [[ "$name" =~ ^${SMOKE_SEND_PREFIX}-android-[a-f0-9]{24}\.txt$ ]] || return 1
+  path=$(adb -s "$serial" shell "find /sdcard/ -type f -name '$name' 2>/dev/null" || true)
+  [[ "$path" == /sdcard/*/"$name" && "$path" != *$'\n'* ]] || return 1
+  quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$path") || return 1
+  adb -s "$serial" exec-out "cat $quoted" | cmp -s - "$source" || return 1
+  if [ "${3:-}" = cleanup ]; then
+    adb -s "$serial" shell "rm $quoted"
+  fi
+}
+
 smoke_check_receipt() {
   local expected actual file i
   expected=$(

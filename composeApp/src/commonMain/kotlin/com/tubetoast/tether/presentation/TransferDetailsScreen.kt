@@ -48,6 +48,7 @@ fun TransferDetailsScreen(component: TransferDetailsComponent) {
     val cardState by component.state.subscribeAsState()
     TransferDetailsContent(
         state = cardState.transfer,
+        isOnline = cardState.isOnline,
         actions = cardState.actions,
         openFailure = cardState.openFailure,
         onOpenFile = component::onOpenFile,
@@ -71,6 +72,7 @@ private fun TransferDetailsContent(
     onRetryAll: () -> Unit,
     onOpenFile: (PerFileStatus.Done, OpenAction) -> Unit,
     modifier: Modifier = Modifier,
+    isOnline: Boolean = true,
     actions: ReceiptActions = ReceiptActions(),
     openFailure: OpenFailure? = null,
 ) {
@@ -125,7 +127,8 @@ private fun TransferDetailsContent(
                 )
                 if (failedCount > 0 && isSenderSide) {
                     Button(
-                        label = "Retry",
+                        label = "Retry all",
+                        enabled = isOnline,
                         onClick = onRetryAll,
                         contentDescription = "Retry all $failedCount failed files",
                     )
@@ -142,6 +145,8 @@ private fun TransferDetailsContent(
                 val isFirst = index == 0
                 PerFileRow(
                     status = fileStatus,
+                    peerName = peerName,
+                    isOnline = isOnline,
                     isSenderSide = isSenderSide,
                     onCancelFile = onCancelFile,
                     onRetryFile = onRetryFile,
@@ -266,6 +271,23 @@ private fun PreviewPartial(@PreviewParameter(Themes::class) dark: Boolean) =
         TransferDetailsContent(
             state = TransferPreviewFixtures.sentPartialWithPerFile,
             peerName = TransferPreviewFixtures.device.name,
+            onBack = {},
+            onCancelTransfer = {},
+            onCancelFile = {},
+            onRetryFile = {},
+            onRetryAll = {},
+            onOpenFile = { _, _ -> },
+        )
+    }
+
+@Preview(name = "TransferDetailsScreen — offline with failures")
+@Composable
+private fun PreviewOffline(@PreviewParameter(Themes::class) dark: Boolean) =
+    PreviewSurface(darkTheme = dark) {
+        TransferDetailsContent(
+            state = TransferPreviewFixtures.sentPartialWithPerFile,
+            peerName = TransferPreviewFixtures.device.name,
+            isOnline = false,
             onBack = {},
             onCancelTransfer = {},
             onCancelFile = {},

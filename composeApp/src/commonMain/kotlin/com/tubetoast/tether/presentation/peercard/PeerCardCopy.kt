@@ -3,6 +3,7 @@ package com.tubetoast.tether.presentation.peercard
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.transfer.PartialOutcome
 import com.tubetoast.tether.transfer.PeerTransferState
+import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.transfer.TransferErrorReason
 
 fun sentCardCopy(state: PeerTransferState.Sent, device: Device): String {
@@ -11,8 +12,14 @@ fun sentCardCopy(state: PeerTransferState.Sent, device: Device): String {
         null -> "Sent ${state.sent} files to $name"
         PartialOutcome.ReceiverCancelled ->
             "Sent ${state.sent} of ${state.total} files to $name (transfer was cancelled)"
-        PartialOutcome.SenderCancelled ->
-            "Sent ${state.sent} of ${state.total} files to $name (transfer was cancelled)"
+        PartialOutcome.SenderCancelled -> {
+            val skipped = if (state.perFile.isEmpty()) {
+                state.total - state.sent
+            } else {
+                state.perFile.count { it is PerFileStatus.Failed && it.cancelledByUser }
+            }
+            "Sent ${state.sent} of ${state.total} files to $name ($skipped skipped)"
+        }
         PartialOutcome.ConnectionLost ->
             "Sent ${state.sent} of ${state.total} files to $name (connection lost)"
         PartialOutcome.PeerUnreachable ->
@@ -23,8 +30,6 @@ fun sentCardCopy(state: PeerTransferState.Sent, device: Device): String {
             "Sent ${state.sent} of ${state.total} files to $name (${reason.count} files couldn't be read)"
     }
 }
-
-fun receivedCardCopy(state: PeerTransferState.Received, device: Device): String = receivedCopy(state, device.name)
 
 fun receivedCopy(state: PeerTransferState.Received, name: String): String {
     val noun = if (state.received == 1) "file" else "files"

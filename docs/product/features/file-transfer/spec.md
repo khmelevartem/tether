@@ -80,7 +80,7 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 ### Android
 
 - **Send UI entry points:** in-app system photo picker for visual media and the system file / folder picker for everything else. OS share sheet — mandatory equivalent entry point.
-- **Receive-side background.** Receive runs inside a foreground service ([permissions strategy](../system/permissions/spec.md), [android-fgs.md](../../../knowledge/android-fgs.md)). On Android 15+ the OS enforces a cumulative ~6h/day cap on the foreground-service category Tether uses; this is an OS limit, not a Tether limit. Long-running receivers may need to be restarted by the user from the persistent notification.
+- **Background transfers.** Inbound transfers run inside a foreground service ([permissions strategy](../system/permissions/spec.md), [android-fgs.md](../../../knowledge/android-fgs.md)). On Android 15+ the OS enforces a cumulative ~6h/day cap on the foreground-service category Tether uses; this is an OS limit, not a Tether limit. Long-running receivers may need to be restarted by the user from the persistent notification.
 - **Default save location.** The Tether folder in the system Downloads collection is visible in Files and Downloads without extra permissions.
 - **Open received files.** Use the system viewer for a file and the file manager for a folder. Show the user the folder name when the storage provider cannot open it.
 - **Permissions** (media permissions on modern Android) — owned by [permissions strategy](../system/permissions/spec.md).

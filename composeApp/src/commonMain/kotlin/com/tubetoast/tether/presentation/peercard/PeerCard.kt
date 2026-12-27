@@ -61,7 +61,7 @@ fun PeerCard(
         callbacks = callbacks,
         modifier = cardModifier,
         isAutoSendEnabled = isAutoSendEnabled,
-        // TODO(#10): wire isPaired from PeerTransferComponent once observeIsPaired() is available
+        // TODO(#10): Use the peer’s pairing status once available.
         isPaired = false,
         deviceType = deviceType,
     )
@@ -92,7 +92,6 @@ internal fun PeerCardContent(
             state = transfer,
             device = state.device,
             callbacks = callbacks,
-            // TODO(#10): wire isPaired from PeerTransferComponent once observeIsPaired() is available
             isPaired = isPaired,
             modifier = modifier,
         )
@@ -100,14 +99,12 @@ internal fun PeerCardContent(
             state = transfer,
             device = state.device,
             callbacks = callbacks,
-            // TODO(#10): wire isPaired from PeerTransferComponent once observeIsPaired() is available
             isPaired = isPaired,
             modifier = modifier,
         )
         is PeerTransferState.Reconnecting -> PeerCardReconnecting(
             state = transfer,
             device = state.device,
-            // TODO(#10): wire isPaired from PeerTransferComponent once observeIsPaired() is available
             isPaired = isPaired,
             modifier = modifier,
         )
@@ -115,7 +112,6 @@ internal fun PeerCardContent(
             state = transfer,
             device = state.device,
             callbacks = callbacks,
-            // TODO(#10): wire isPaired from PeerTransferComponent once observeIsPaired() is available
             isPaired = isPaired,
             modifier = modifier,
         )
@@ -125,7 +121,6 @@ internal fun PeerCardContent(
             state = transfer,
             device = state.device,
             callbacks = callbacks,
-            // TODO(#10): wire isPaired from PeerTransferComponent once observeIsPaired() is available
             isPaired = isPaired,
             modifier = modifier,
         )
@@ -133,7 +128,6 @@ internal fun PeerCardContent(
             state = transfer,
             device = state.device,
             callbacks = callbacks,
-            // TODO(#10): wire isPaired from PeerTransferComponent once observeIsPaired() is available
             isPaired = isPaired,
             modifier = modifier,
         )
@@ -142,7 +136,6 @@ internal fun PeerCardContent(
             device = state.device,
             isOnline = state.isOnline,
             callbacks = callbacks,
-            // TODO(#10): wire isPaired from PeerTransferComponent once observeIsPaired() is available
             isPaired = isPaired,
             modifier = modifier,
         )

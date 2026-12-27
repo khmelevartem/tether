@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+ANDROID_PORT=""
 
 # Requires: block-2 already executed (CLI A alive, log at $LOG_A).
 
@@ -7,99 +8,108 @@ set -euo pipefail
 
 cd "$TETHER_ROOT"
 
-ADB_DEVICE=$(adb devices 2>/dev/null | awk '/device$/ && !/List/ {print $1}' | head -1)
-if [ -z "$ADB_DEVICE" ]; then
+trap 'echo "FAIL: Android smoke at line $LINENO"' ERR
+devices=$(adb devices 2>/dev/null | awk '$2 == "device" {print $1}' || true)
+if [ -n "${ANDROID_SERIAL:-}" ]; then
+  if ! grep -Fxq -- "$ANDROID_SERIAL" <<< "$devices"; then
+    echo "FAIL: requested Android device unavailable"
+    exit 1
+  fi
+elif [ -z "$devices" ]; then
   echo "SKIP: no adb device connected"
   exit 0
+elif [[ "$devices" == *$'\n'* ]]; then
+  echo "FAIL: multiple Android devices, set ANDROID_SERIAL"
+  exit 1
+else
+  ANDROID_SERIAL="$devices"
 fi
-echo "adb device: $ADB_DEVICE"
-
-./gradlew -q :composeApp:installDebug
+echo "adb device: $ANDROID_SERIAL"
+device=(adb -s "$ANDROID_SERIAL")
+./gradlew -q :composeApp:assembleDebug
+"${device[@]}" install -r composeApp/build/outputs/apk/debug/composeApp-debug.apk
 echo "PASS: install"
+printf '%s\n' "$ANDROID_SERIAL" > "$SMOKE_DIR/android.serial"
 
-adb logcat -c
+"${device[@]}" shell am force-stop com.tubetoast.tether
+"${device[@]}" shell am start -n com.tubetoast.tether/.MainActivity
 
-adb shell am start -n com.tubetoast.tether/.MainActivity
-
-DEADLINE=$(($(date +%s) + 12))
-while [ "$(date +%s)" -lt "$DEADLINE" ]; do
-  set +e; adb logcat -d 2>/dev/null | grep -q "NSD service registered"; RC=$?; set -e
-  [ $RC -eq 0 ] && break
+for i in {1..12}; do
+  pid=$("${device[@]}" shell pidof com.tubetoast.tether || true)
+  if [ -n "$pid" ]; then
+    log=$("${device[@]}" logcat --pid="$pid" -d)
+    if [[ "$log" =~ FileServer\ started\ on\ port\ ([0-9]+) ]]; then
+      ANDROID_PORT=${BASH_REMATCH[1]}
+      [[ "$log" == *"NSD service registered"* ]] && break
+    fi
+  fi
   sleep 1
 done
+if [ -z "${ANDROID_PORT:-}" ]; then
+  echo "FAIL: Android FileServer did not start"
+  exit 1
+fi
 NSD_READY_MS=$(python3 -c "import time; print(int(time.time() * 1000))")
-
-ANDROID_PORT=$(adb logcat -d 2>/dev/null | grep "FileServer started on port" | grep -oE 'port [0-9]+' | awk '{print $2}' | tail -1)
 echo "Android port: $ANDROID_PORT"
 
-ANDROID_IP=$(adb shell ip addr show wlan0 2>&1 | grep "inet " | awk '{print $2}' | cut -d/ -f1 | head -1)
+ANDROID_IP=$("${device[@]}" shell ip addr show wlan0 | awk '/inet / {split($2,a,"/"); print a[1]; exit}')
 echo "Android IP: $ANDROID_IP"
+[ -n "$ANDROID_IP" ] || { echo "FAIL: no Wi-Fi address"; exit 1; }
 
-if echo "$ANDROID_IP" | grep -q "^10\.0\.2\."; then
-  echo "INFO: emulator detected — /health via adb forward"
-  adb forward "tcp:18080" "tcp:$ANDROID_PORT"
-  HEALTH_HOST="localhost:18080"
+FORWARD=""
+if [[ "$ANDROID_IP" == 10.0.2.* && "$ANDROID_SERIAL" == emulator-* ]]; then
+  FORWARD=$("${device[@]}" forward tcp:0 "tcp:$ANDROID_PORT")
+  trap '"${device[@]}" forward --remove "tcp:$FORWARD"' EXIT
+  HEALTH_HOST="localhost:$FORWARD"
 else
   HEALTH_HOST="$ANDROID_IP:$ANDROID_PORT"
 fi
-
-set +e
-HEALTH=$(curl -sf --max-time 5 "http://$HEALTH_HOST/health" || echo "FAIL")
-set -e
+HEALTH=$(curl -sf --max-time 5 "http://$HEALTH_HOST/health")
 [ "$HEALTH" = "Tether OK" ] && echo "PASS: /health — $HEALTH" || echo "FAIL: /health — $HEALTH"
 
-# Cross-discovery with timing
-for i in $(seq 1 30); do
-  set +e; grep -aE "\[peers\] .*@${ANDROID_IP}:" "$LOG_A" 2>/dev/null | tail -1 | grep -q .; RC=$?; set -e
-  [ $RC -eq 0 ] && break
+emulator_name=""
+if [ -n "$FORWARD" ]; then
+  emulator_name=$(sed -n "s/.*mDNS started: name=\(.*\) port=$ANDROID_PORT$/\1/p" <<< "$log" | tail -1)
+fi
+for i in {1..30}; do
+  ANDROID_NAME=$(grep -aF '[peers]' "$LOG_A" | tail -1 | tr ',' '\n' |
+    awk -v target="@$ANDROID_IP:$ANDROID_PORT" -v alias="$emulator_name" -v port="$ANDROID_PORT" '{
+      sub(/^\[peers\] /,""); sub(/^ +/,"")
+      if (substr($0,length($0)-length(target)+1)==target) print substr($0,1,length($0)-length(target))
+      else if (alias != "" && index($0,alias "@")==1 && $0 ~ (":" port "$")) print alias
+    }' || true)
+  [ -n "$ANDROID_NAME" ] && break
   sleep 1
 done
 NOW_MS=$(python3 -c "import time; print(int(time.time() * 1000))")
 DELTA_MS=$((NOW_MS - NSD_READY_MS))
-set +e
-ANDROID_NAME=$(grep -aE "\[peers\]" "$LOG_A" 2>/dev/null | tail -1 | grep -oE "[^, ]+@${ANDROID_IP}" | head -1 | sed 's/@.*//')
-set -e
 echo "cross-discovery: ${DELTA_MS}ms, peer=${ANDROID_NAME:-unknown}"
 [ -n "$ANDROID_NAME" ] && echo "PASS: cross-discovery" || echo "FAIL: Android peer not seen on Desktop"
 
-# Send Desktop → Android
-if echo "$ANDROID_IP" | grep -q "^10\.0\.2\."; then
-  echo "SKIP: send Desktop→Android — QEMU user-mode NAT drops host→guest TCP payload; see docs/knowledge/android-emulator-networking.md"
-elif [ -z "$ANDROID_NAME" ]; then
-  echo "SKIP: send Desktop→Android — cross-discovery did not surface Android peer"
-else
-  ANDROID_NAME_FILE="${SMOKE_SEND_PREFIX}-android-$(date +%s).txt"
-  ANDROID_SRC="$SMOKE_DIR/$ANDROID_NAME_FILE"
-  echo "send-to-android-$(date +%s)" > "$ANDROID_SRC"
-  PREV_DONE=$(grep -cE "^\[send\] done" "$LOG_A" 2>/dev/null || true)
-  PREV_DONE=${PREV_DONE:-0}
-  echo "send $ANDROID_NAME $ANDROID_SRC" > "$FIFO_A" &
-  for i in $(seq 1 15); do
-    NOW_DONE=$(grep -cE "^\[send\] done" "$LOG_A" 2>/dev/null || true)
-    NOW_DONE=${NOW_DONE:-0}
+ANDROID_NAME_FILE="$SMOKE_SEND_PREFIX-android-$(python3 -c 'import secrets; print(secrets.token_hex(12))').txt"
+ANDROID_SRC="$SMOKE_DIR/$ANDROID_NAME_FILE"
+echo "$ANDROID_NAME_FILE" > "$ANDROID_SRC"
+if [ -n "$FORWARD" ]; then
+  echo "INFO: emulator — standalone /upload via adb forward"
+  curl -fsS --max-time 15 --data-binary "@$ANDROID_SRC" "http://$HEALTH_HOST/upload?name=$ANDROID_NAME_FILE" >/dev/null
+elif [ -n "$ANDROID_NAME" ]; then
+  PREV_DONE=$(grep -cE "^\[send\] done" "$LOG_A" || true)
+  printf 'send "%s" "%s"\n' "$ANDROID_NAME" "$ANDROID_SRC" > "$FIFO_A" &
+  for i in {1..15}; do
+    NOW_DONE=$(grep -cE "^\[send\] done" "$LOG_A" || true)
     [ "$NOW_DONE" -gt "$PREV_DONE" ] && break
     sleep 1
   done
-  # Received files land in MediaStore Downloads (published to Download/Tether/); the
-  # app-private paths are legacy fallbacks for older builds.
-  set +e
-  ANDROID_DEST=$(adb shell ls -1 "/sdcard/Download/Tether/$ANDROID_NAME_FILE" 2>/dev/null \
-    || adb shell run-as com.tubetoast.tether ls -1 "/data/data/com.tubetoast.tether/files/Tether/$ANDROID_NAME_FILE" 2>/dev/null \
-    || adb shell ls -1 "/sdcard/Android/data/com.tubetoast.tether/files/Tether/$ANDROID_NAME_FILE" 2>/dev/null)
-  ANDROID_DEST=$(echo "$ANDROID_DEST" | tr -d '\r' | head -1)
-  set -e
-  if [ -n "$ANDROID_DEST" ]; then
-    set +e
-    case "$ANDROID_DEST" in
-      /data/data/*) adb shell run-as com.tubetoast.tether cat "$ANDROID_DEST" 2>/dev/null | diff - "$ANDROID_SRC" ;;
-      *)            adb shell cat "$ANDROID_DEST" 2>/dev/null | diff - "$ANDROID_SRC" ;;
-    esac
-    RC=$?; set -e
-    [ $RC -eq 0 ] && echo "PASS: send Desktop→Android" || echo "FAIL: send Desktop→Android — diff mismatch"
-  else
-    echo "FAIL: send Desktop→Android — file not found on device"
-  fi
+  [ "$NOW_DONE" -gt "$PREV_DONE" ] || { echo "FAIL: Android send did not complete"; exit 1; }
+else
+  echo "SKIP: send Desktop→Android — cross-discovery did not surface Android peer"
+  exit 0
 fi
 
-adb shell am force-stop com.tubetoast.tether
+if smoke_android_receipt "$ANDROID_SERIAL" "$ANDROID_SRC"; then
+  echo "PASS: send Desktop→Android — byte-identical"
+else
+  echo "FAIL: Android receipt changed or inaccessible in shared storage — $ANDROID_NAME_FILE"
+fi
+"${device[@]}" shell am force-stop com.tubetoast.tether
 echo "PASS: force-stop"

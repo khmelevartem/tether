@@ -5,11 +5,11 @@ import com.tubetoast.tether.transfer.InboundUpdate
 import com.tubetoast.tether.transfer.PartialOutcome
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.ReceiveEvent
-import java.io.PrintStream
 
 class CliTransferOutput(
     private val nameFor: (String) -> String?,
-    private val out: PrintStream,
+    private val writeLine: (String) -> Unit,
+    private val writeRaw: (String) -> Unit,
 ) {
     private val senders = mutableMapOf<PeerIdentity, String>()
     private var progressOpen = false
@@ -18,16 +18,14 @@ class CliTransferOutput(
 
     @Synchronized
     fun progress(text: String) {
-        if (text == "\n" && !progressOpen) return
-        out.print(text)
-        out.flush()
-        progressOpen = text != "\n"
+        writeRaw("\r" + text.replace(controls, "?"))
+        progressOpen = true
     }
 
     @Synchronized
     fun line(text: String) {
-        val safe = text.replace(controls, "?")
-        out.println(if (progressOpen) "\n$safe" else safe)
+        if (progressOpen) writeRaw("\n")
+        writeLine(text.replace(controls, "?"))
         progressOpen = false
     }
 

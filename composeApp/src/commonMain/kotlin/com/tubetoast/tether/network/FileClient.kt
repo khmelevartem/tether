@@ -200,7 +200,7 @@ open class FileClient(
             "sending '$fileName' from byte $offset (${remaining ?: "unknown"} remaining) → ${device.host}:${device.port}"
         }
         return try {
-            sendInternal(device, channel, fileName, remaining, upload) { sent ->
+            sendWithWatchdog(device, channel, fileName, remaining, upload) { sent ->
                 onProgress?.invoke(offset + sent, totalBytes)
             }
         } catch (_: ReceiverCancelledException) {
@@ -224,11 +224,11 @@ open class FileClient(
         client.close()
     }
 
-    private suspend fun sendInternal(
+    private suspend fun sendWithWatchdog(
         device: Device,
         channel: ByteReadChannel,
         fileName: String,
-        totalBytes: Long?,
+        remainingBytes: Long?,
         upload: Upload?,
         onProgress: (Long) -> Unit,
     ): SendResult = coroutineScope {
@@ -262,24 +262,24 @@ open class FileClient(
             }
         }
         val copyJob = launch {
-            copyWithProgress(channel, pipe, fileName, totalBytes) { sent ->
+            copyWithProgress(channel, pipe, fileName, remainingBytes) { sent ->
                 bytesSent.value = sent
                 onProgress(sent)
             }
         }
         try {
-            doSend(device, pipe, fileName, totalBytes, upload)
+            postUpload(device, pipe, fileName, remainingBytes, upload)
         } finally {
             copyJob.cancel()
             watchdog.cancel()
         }
     }
 
-    private suspend fun doSend(
+    private suspend fun postUpload(
         device: Device,
         channel: ByteReadChannel,
         fileName: String,
-        totalBytes: Long?,
+        remainingBytes: Long?,
         upload: Upload?,
     ): SendResult = try {
         val response = client.post("${device.baseUrl()}/upload") {
@@ -292,7 +292,7 @@ open class FileClient(
                 }
             }
             url.encodedParameters.append("name", fileName.encodeURLQueryComponent(encodeFull = true))
-            setBody(channel.asOctetStreamContent(totalBytes))
+            setBody(channel.asOctetStreamContent(remainingBytes))
         }
         log.debug { "response status ${response.status} for '$fileName' → ${device.host}:${device.port}" }
         if (response.status == HttpStatusCode.OK) {
@@ -315,7 +315,7 @@ open class FileClient(
         throw e
     } catch (e: Exception) {
         currentCoroutineContext().ensureActive()
-        log.error { e withMessage "doSend failed for '$fileName' → ${device.host}:${device.port}" }
+        log.error { e withMessage "postUpload failed for '$fileName' → ${device.host}:${device.port}" }
         SendResult.Failure(e.message ?: "unknown error", kind = SendResult.Failure.Kind.Interrupted)
     }
 }
@@ -323,10 +323,10 @@ open class FileClient(
 private val DEFAULT_NO_PROGRESS_TIMEOUT: Duration = 60.seconds
 private val DEFAULT_HEALTH_TIMEOUT: Duration = 2.seconds
 
-private fun ByteReadChannel.asOctetStreamContent(totalBytes: Long?): OutgoingContent =
+private fun ByteReadChannel.asOctetStreamContent(remainingBytes: Long?): OutgoingContent =
     object : OutgoingContent.ReadChannelContent() {
         override val contentType: ContentType = ContentType.Application.OctetStream
-        override val contentLength: Long? = totalBytes
+        override val contentLength: Long? = remainingBytes
 
         override fun readFrom(): ByteReadChannel = this@asOctetStreamContent
     }
@@ -339,7 +339,7 @@ private suspend fun copyWithProgress(
     source: ByteReadChannel,
     destination: ByteChannel,
     fileName: String,
-    totalBytes: Long?,
+    remainingBytes: Long?,
     onProgress: (Long) -> Unit,
 ) {
     val buffer = ByteArray(COPY_BUFFER_SIZE)
@@ -360,7 +360,7 @@ private suspend fun copyWithProgress(
             }
         }
         source.closedCause?.let { throw UnreadableSourceException(fileName, it) }
-        if (totalBytes != null && transferred < totalBytes) throw UnreadableSourceException(fileName)
+        if (remainingBytes != null && transferred < remainingBytes) throw UnreadableSourceException(fileName)
     } catch (e: Throwable) {
         cause = e
         if (e is CancellationException || e is UnreadableSourceException) throw e

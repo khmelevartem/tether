@@ -178,7 +178,7 @@ Triggered when the underlying connection drops without a graceful end (neither s
 
 #### 6. Received (inbound complete)
 
-Keep the sender's name, [Dismiss ×] and the receipt visible until dismissal. Use the actual number saved, even when the transfer stopped early. Append the reason from the copy list for partial receipts.
+Keep the sender's name, [Dismiss ×] and the receipt visible until dismissal or the next transfer with that peer. Use the actual number saved, even when the transfer stopped early. Append the reason from the copy list for partial receipts.
 
 **Open actions.** Place the action beside [Show details →]. Keep both reachable when a send is pending or the peer goes offline.
 
@@ -204,12 +204,12 @@ Symmetric to Received. Persistent — does not self-dismiss.
 - A [Show details →] button navigates to TransferDetailsScreen for the per-file breakdown (every file shown Done).
 - [Dismiss ×] affordance in the trailing corner (semantic label: "Dismiss sent notification to \<peer\>").
 
-**Partial-completion variant (cancelled mid-batch by receiver, connection-lost, or per-file read errors):**
+**Partial completion.** Cancelling the entire transfer on either device leads to [Cancelled](#9-cancelled).
 
-- Copy when receiver cancelled: "Sent \<X\> of \<Y\> files to \<peer\> (transfer was cancelled)".
+- When the sender skips individual files, the card shows "Sent \<X\> of \<Y\> files to \<peer\> (\<Z\> skipped)", where Z counts only the files the sender skipped.
 - Copy when connection lost: "Sent \<X\> of \<Y\> files to \<peer\> (connection lost)".
 - Copy when files unreadable: "Sent \<X\> of \<Y\> files to \<peer\> (\<Z\> files couldn't be read)".
-- A [Show details →] button navigates to TransferDetailsScreen showing which files were confirmed received and which were not sent.
+- [Show details →] shows which files arrived and lets the sender retry failed files.
 - [Dismiss ×] affordance.
 
 #### 8. Error
@@ -227,7 +227,7 @@ Persistent — does not self-dismiss.
 | Trigger | Copy on card | [Retry button] re-sends | Retry available? |
 |---|---|---|---|
 | Network / Wi-Fi lost | "Connection lost. Try again when you're back on Wi-Fi." | Only files NOT yet received by peer | Yes; disabled if peer offline |
-| Peer unreachable mid-transfer | "\<peer\> is no longer reachable. Try again." | Only files NOT yet received by peer | Yes; disabled if peer offline |
+| Peer unreachable when starting a transfer | "\<peer\> is no longer reachable. Try again." | Only files NOT yet received by peer | Yes; disabled if peer offline |
 | Single file unreadable on sender | "Couldn't read \<filename\>. Other files continue." | Per-file, not a terminal error — batch continues; file surfaces in Sent state's partial-failure summary | n/a (per-file) |
 | Receiver write fails (disk full) | "Couldn't save on \<peer\>. Free up space and try again." | Only files that failed on receiver side | Yes; disabled if peer offline |
 | All files failed | "Couldn't send to \<peer\>. Try again." | Entire batch | Yes; disabled if peer offline |
@@ -280,7 +280,7 @@ Brief inline state. Persistent — does not self-dismiss.
 - "Open file" / "Open folder" / "Open Photos"
 - "Couldn't open the file." / "Couldn't open the folder." / "Couldn't open Photos." Follow with the location below.
 - "Sent \<N\> files to \<peer\>"
-- "Sent \<X\> of \<Y\> files to \<peer\> (transfer was cancelled)"
+- "Sent \<X\> of \<Y\> files to \<peer\> (\<Z\> skipped)"
 - "Sent \<X\> of \<Y\> files to \<peer\> (connection lost)"
 - "Connection lost. Try again when you're back on Wi-Fi."
 - "\<peer\> is no longer reachable. Try again."
@@ -293,8 +293,8 @@ Brief inline state. Persistent — does not self-dismiss.
 
 **Per-platform deltas.**
 
-- Android: "Files → Downloads → Tether" for the default folder. For a chosen folder, show its display name. Keep storage identifiers out of the hint.
-- iOS: "Files → On My iPhone → Tether" for documents or "Check your Photos library." for media moved to Photos. After suspension, an unfinished transfer enters the reconnect window on foreground (Flow 9).
+- Android: show the saved folder and known subfolders, starting at "Files → Downloads → Tether" for the default location. For other providers use the folder’s display name when available. Keep storage identifiers out of the hint.
+- iOS: "Files → On My iPhone → Tether" followed by any subfolders for documents, or "Check your Photos library." for media moved to Photos. After suspension, an unfinished transfer enters the reconnect window on foreground (Flow 9).
 - macOS: [i] info icon uses a popover (hover or click) instead of a tooltip. Show "Finder → \<saved folder\>" on open failure.
 - Desktop JVM: [i] info icon uses a hover tooltip. Show "File Explorer → \<saved folder\>" on Windows or "File manager → \<saved folder\>" on Linux.
 
@@ -570,7 +570,7 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
 
 **Per-platform deltas.**
 
-- Android: save location editable via the OS folder picker. No save-to-Photos row — received media already lands in a gallery-indexed, user-reachable location.
+- Android: the system folder picker sets the save location for all files, including media.
 - iOS: save location read-only with explanatory caption. Save-to-Photos toggle row present, On by default.
 - macOS: save location editable via system folder picker (Open Panel, folder selection mode). No save-to-Photos row.
 - Desktop JVM: save location editable via system folder picker. No save-to-Photos row.
@@ -594,7 +594,7 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
    **macOS/Desktop:** System file dialog opens directly. User selects files.
 4. If selection exceeds threshold (>500 files OR >2 GB): LargeSelectionConfirmDialog appears. User taps [Send button].
 5. PeerCard transitions to Active outbound. Progress bar advances. Filename, progress copy ("X.X MB of Y.Y MB"), and speed update live. Receiver's same PeerCard transitions to Active inbound.
-6. The sender sees Sent and the receiver sees [Received](#6-received-inbound-complete). Both cards persist until dismissed.
+6. The sender sees Sent and the receiver sees [Received](#6-received-inbound-complete).
 
 ### Flow 2 — Share-sheet entry, already paired
 
@@ -633,11 +633,11 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
 ### Flow 5 — Partial batch failure and retry
 
 1. Transfer completes with some file failures (per-file errors during send).
-2. Sender's PeerCard transitions to Sent state (partial-completion variant): "Sent \<X\> of \<Y\> files to \<peer\> (\<Z\> files couldn't be read)". [Show details →] button and [Retry button] present. [Dismiss ×] present.
+2. The sender sees [Sent](#7-sent-outbound-complete) with the partial result and [Show details →].
 3. User taps [Show details →] → TransferDetailsScreen opens; flat list with each file's final status — Done rows and Failed rows interleaved in OS-picker order. Aggregate strip: "\<X\> of \<Y\> sent · \<Z\> failed".
-4. User returns to DeviceListScreen (back). Taps [Retry button] on PeerCard (peer still online) → card returns to Active outbound for only the un-received files.
-5. If retry succeeds: PeerCard transitions to Sent state again for the retried batch.
-6. If peer went offline: [Retry button] is disabled (grayed); card remains in Error state awaiting dismissal.
+4. While the peer is online, the sender retries one failed file or all failed files from [transfer details](#transferdetailsscreen).
+5. A successful retry shows Sent for the retried files.
+6. If the peer is offline, retry is unavailable until it returns.
 
 ### Flow 6 — Cancel mid-transfer (sender)
 
@@ -647,7 +647,7 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
 4. Files already received in full on the receiver stay on the receiver.
 5. Sender's PeerCard transitions to Cancelled state: "Cancelled. \<X\> files were received before cancel. \<Y\> were not sent." [Show details →] button available → navigates to TransferDetailsScreen.
 6. Receiver's PeerCard transitions to Received state (partial-completion variant): "Received \<X\> files from \<peer\> — sender cancelled."
-7. Both states persist until [Dismiss × button] is tapped; [Dismiss × button] returns card to Idle.
+7. [Dismiss ×] returns the card to Idle.
 
 ### Flow 7 — Cancel mid-transfer (receiver)
 
@@ -656,7 +656,7 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
 3. Both sides stop immediately.
 4. Files already received in full stay on the receiver.
 5. Receiver's PeerCard transitions to Received state (partial-completion variant): "Received \<X\> files from \<peer\> — you cancelled."
-6. Sender's PeerCard transitions to Cancelled state: "Sent \<X\> of \<Y\> files to \<peer\> (transfer was cancelled)".
+6. The sender sees [Cancelled](#9-cancelled) with the counts of delivered and unsent files.
 
 ### Flow 8 — Connection lost mid-transfer
 
@@ -731,7 +731,7 @@ The **picker-mode chooser sheet** is a bottom-sheet modal overlaid on DeviceList
 Tether requests sleep prevention while sending or receiving. Normal sleep settings apply again when the last active transfer ends.
 
 - **Android.** An incoming transfer can continue with the screen off.
-- **iOS.** Keep the screen awake during a foreground transfer. The persistent banner warns users to keep Tether open. After manual lock or backgrounding interrupts a receive, follow [Flow 9](#flow-9--ios-foreground-suspension-during-inbound-transfer).
+- **iOS.** Keep the screen awake during a foreground transfer. The persistent banner warns users to keep Tether open. After manual lock or backgrounding interrupts an inbound transfer, follow [Flow 9](#flow-9--ios-foreground-suspension-during-inbound-transfer).
 - **Desktop.** Sleep prevention is best-effort on Linux. Closing a MacBook lid can interrupt the transfer.
 
 ---

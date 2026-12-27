@@ -79,7 +79,22 @@ class PeerCardCopyTest {
             perFile = emptyList(),
             partialReason = PartialOutcome.SenderCancelled,
         )
-        assertEquals("Sent 3 of 5 files to Alice (transfer was cancelled)", sentCardCopy(state, device))
+        assertEquals("Sent 3 of 5 files to Alice (2 skipped)", sentCardCopy(state, device))
+    }
+
+    @Test
+    fun onlyIndividuallyCancelledFilesCountAsSkipped() {
+        val state = PeerTransferState.Sent(
+            sent = 1,
+            total = 3,
+            perFile = listOf(
+                PerFileStatus.Done("a", 1L),
+                PerFileStatus.Failed("b", 1L, FailureReason.CancelledByUser),
+                PerFileStatus.Failed("c", 1L, FailureReason.NetworkLost),
+            ),
+            partialReason = PartialOutcome.SenderCancelled,
+        )
+        assertEquals("Sent 1 of 3 files to Alice (1 skipped)", sentCardCopy(state, device))
     }
 
     @Test
@@ -123,17 +138,17 @@ class PeerCardCopyTest {
             perFile = emptyList(),
             partialReason = null,
         )
-        assertEquals("Received 5 files from Alice", receivedCardCopy(state, device))
+        assertEquals("Received 5 files from Alice", receivedCopy(state, device.name))
     }
 
     @Test
     fun receivedSingleAndPartialCopy() {
         val state = PeerTransferState.Received(1, 1, emptyList(), null)
-        assertEquals("Received 1 file from Alice", receivedCardCopy(state, device))
+        assertEquals("Received 1 file from Alice", receivedCopy(state, device.name))
         val skipped = state.copy(total = 2, partialReason = PartialOutcome.FilesUnreadable(1))
-        assertEquals("Received 1 file from Alice — some files couldn't be read.", receivedCardCopy(skipped, device))
+        assertEquals("Received 1 file from Alice — some files couldn't be read.", receivedCopy(skipped, device.name))
         val failed = skipped.copy(partialReason = PartialOutcome.ReceiverWriteFailed)
-        assertEquals("Received 1 file from Alice — some files couldn't be saved.", receivedCardCopy(failed, device))
+        assertEquals("Received 1 file from Alice — some files couldn't be saved.", receivedCopy(failed, device.name))
     }
 
     @Test
@@ -144,7 +159,7 @@ class PeerCardCopyTest {
             perFile = emptyList(),
             partialReason = PartialOutcome.SenderCancelled,
         )
-        assertEquals("Received 3 files from Alice — sender cancelled.", receivedCardCopy(state, device))
+        assertEquals("Received 3 files from Alice — sender cancelled.", receivedCopy(state, device.name))
     }
 
     @Test
@@ -155,7 +170,7 @@ class PeerCardCopyTest {
             perFile = emptyList(),
             partialReason = PartialOutcome.ReceiverCancelled,
         )
-        assertEquals("Received 3 files from Alice — you cancelled.", receivedCardCopy(state, device))
+        assertEquals("Received 3 files from Alice — you cancelled.", receivedCopy(state, device.name))
     }
 
     @Test
@@ -166,7 +181,7 @@ class PeerCardCopyTest {
             perFile = emptyList(),
             partialReason = PartialOutcome.ConnectionLost,
         )
-        assertEquals("Received 3 files from Alice — connection lost.", receivedCardCopy(state, device))
+        assertEquals("Received 3 files from Alice — connection lost.", receivedCopy(state, device.name))
     }
 
     @Test
@@ -177,7 +192,7 @@ class PeerCardCopyTest {
             perFile = emptyList(),
             partialReason = PartialOutcome.ReceiverCancelled,
         )
-        assertEquals("Received 2 files from Alice — you cancelled.", receivedCardCopy(state, device))
+        assertEquals("Received 2 files from Alice — you cancelled.", receivedCopy(state, device.name))
     }
 
     @Test

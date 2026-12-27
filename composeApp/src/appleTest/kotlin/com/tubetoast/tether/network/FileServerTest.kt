@@ -329,10 +329,10 @@ class FileServerTest {
     }
 
     @Test
-    fun streamUploadBody_propagates_writer_exception() = runTest {
+    fun upload_body_propagates_writer_exception() = runTest {
         val input = ByteReadChannel("hello tether".encodeToByteArray())
         val ex = assertFailsWith<IllegalStateException> {
-            streamUploadBody(input) { _, _ ->
+            UploadRequest.streamBody(input) { _, _ ->
                 error("simulated I/O failure")
             }
         }

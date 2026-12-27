@@ -340,11 +340,8 @@ class PhotosUploadStorageDecoratorTest {
 
     @Test
     fun concurrent_commits_with_not_determined_trigger_prompt_exactly_once() = runTest {
-        // Two commits launch two background coroutines; the de-dup happens between them, not in
-        // the pass-through writeBody. The prompt gate must suspend (via authGate.await()) so the
-        // scheduler can interleave the second coroutine into `promptForAuthorization` while the
-        // first is suspended inside `requestAddOnlyAuth`. Without this yield, virtual-time
-        // coroutines run sequentially and both see a cleared `pendingAuth`.
+        // Hold the first prompt open so the second commit can join it. Otherwise the test
+        // scheduler can run both saves sequentially and miss the race.
         val authGate = CompletableDeferred<Boolean>()
         val suspendingLibrary = object : FakePhotosLibrary(
             status = PhotosAuthStatus.NotDetermined,
@@ -365,7 +362,6 @@ class PhotosUploadStorageDecoratorTest {
         decorator.writeBody(ByteReadChannel.Empty, handle2)
         decorator.commit(handle1)
         decorator.commit(handle2)
-        // Advance until both background coroutines are suspended at authGate.await(), then release.
         advanceUntilIdle()
         authGate.complete(true)
         advanceUntilIdle()
@@ -377,9 +373,7 @@ class PhotosUploadStorageDecoratorTest {
 
     // --- helpers ---
 
-    // backgroundScope is never reached by callers of this helper (they don't call writeBody).
-    // A CoroutineScope(SupervisorJob()) is explicit about not being a virtual-time scheduler,
-    // which avoids the latent trap of a disconnected TestScope.
+    // Only for tests that never commit. Background saves need the test scheduler.
     private fun makeDecorator(
         delegate: FakeUploadStorage = FakeUploadStorage(),
         classifier: (String) -> MediaType? = { null },

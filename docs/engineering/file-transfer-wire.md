@@ -40,7 +40,7 @@ At a positive offset the sender supplies a fresh `X-Tether-Upload`, the retired 
 
 The sender supplies, per request:
 
-- The **relative POSIX path** of the file inside the send, in the `name` query parameter. The value must be percent-encoded per RFC 3986. The receiver decodes `%XX` sequences before applying path safety checks; `+` is not treated as space on the receive path. For a flat single-file send this is the leaf name (`photo.jpg`); for a folder send it is the path within the chosen folder using `/` separators (`Vacation/2024/IMG_001.jpg`).
+- The **relative POSIX path** of the file inside the send, in the `name` query parameter. The value must be percent-encoded per RFC 3986. The receiver decodes `%XX` sequences before applying path safety checks and preserves literal `+` characters. For a flat single-file send this is the leaf name (`photo.jpg`); for a folder send it is the path within the chosen folder using `/` separators (`Vacation/2024/IMG_001.jpg`).
 - The **file bytes** as the raw request body (`application/octet-stream`), streamed — no buffering on either side.
 - `Content-Length` equal to the remaining byte count when the sender knows the size. Omit it for streams of unknown size.
 
@@ -77,7 +77,7 @@ The sanitizer lives in `commonMain` so the sender can pre-validate before hittin
 
 ### Layer 2 — canonical realisation, in the storage seam
 
-After sanitization passes, the relative path is resolved against the platform's downloads root. The storage layer guarantees that the **realised** absolute path stays inside the root — not the lexical path, the path the operating system would actually open. This catches:
+Resolve each sanitised path under the save location recorded for the transfer. For a provider tree, descend from the granted folder one segment at a time. For filesystem destinations, the path the OS opens must remain inside the save folder after resolution. Check for the following cases.
 
 - **Symlinks inside the root pointing outside** it. Lexical sanitization sees only the string; only OS-level path realisation resolves the symlink.
 - **Case-folding collisions** on case-insensitive volumes (macOS HFS+/APFS default, Windows). Whether two strings name the same entry is a filesystem property, not a string property.
@@ -94,7 +94,7 @@ Desktop and Apple share the file reservation and cleanup algorithm. Android uses
 Responsibilities owned by the seam:
 
 - **Resolve** a sanitised relative path to a handle carrying the reserved path or content URI and the list of parent directories created during the call. Resolution atomically creates an empty placeholder file at the destination before returning, so two concurrent uploads for the same leaf name are guaranteed distinct paths. The handle scopes all subsequent operations; callers hold it until commit or abort.
-- **Enforce** the canonical-realisation rule before creating the placeholder — the resolved path must stay inside the downloads root.
+- **Enforce** containment within the save location before reserving a destination.
 - **Stream** the request body into the destination — no full buffering. Detect and surface short writes.
 - **Commit** the file as visible to the user on success, **abort** on failure: delete the partial destination file and remove only the empty parent directories the handle owns.
 
@@ -107,7 +107,7 @@ Responsibilities owned by the route handler, not the seam:
 ## Cross-cutting concerns
 
 - **Streaming, not buffering.** A sender that pipes a 50 GiB file streams it through. The route handler holds one fixed-size copy buffer and the storage layer holds whatever its sink requires. No multipart framing, no JSON header frame in the body — the wire is `?name=` plus raw octet-stream specifically so the streaming property is preserved across both Ktor CIO JVM and whatever engine ends up on Apple post-TLS ([`adr-network-stack.md`](adr/adr-network-stack.md)).
-- **Authority and trust.** The receiver assumes nothing about the sender: a paired peer is no more trusted with the filesystem than an unpaired one. Path safety is a property of the receiver, not of the pairing protocol. The HTTP server runs on a non-technical user's device, so its full attack surface — path traversal on receive and serve, DoS by disk and by connections, parse fuzzing, and proof-of-pairing on every request — is analysed in [`threat-model.md` §HTTP server](../security/threat-model.md#http-server-the-most-underestimated-surface).
+- **Authority and trust.** The receiver assumes nothing about the sender: a paired peer is no more trusted with the filesystem than an unpaired one. Path safety is a property of the receiver, not of the pairing protocol. The HTTP server runs on a non-technical user's device, so its full attack surface — path traversal when receiving or serving files, DoS by disk and by connections, parse fuzzing, and proof-of-pairing on every request — is analysed in [`threat-model.md` §HTTP server](../security/threat-model.md#http-server-the-most-underestimated-surface).
 - **Failure visibility.** `400` and `500` both carry a JSON body with a stable `error` key. The sender surfaces the message to the user verbatim only on `500`; `invalid_relative_path` is a programmer error and surfaces as a generic "couldn't send <file>" — a user dragging a folder shouldn't read about path traversal.
 - **Observability.** The route logs the sanitised relative path on success and the rejection reason on `400`; the raw pre-sanitisation string is not logged (avoids logging hostile input verbatim).
 

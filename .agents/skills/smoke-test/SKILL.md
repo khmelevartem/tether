@@ -18,7 +18,7 @@ At the start of the run **tell the user** — coverage boundaries:
 - **Physical iPhone** — no, requires manual signing and certificate trust.
 - **Packaged desktop installers** (jpackage `.dmg` / `.msi` / `.deb` and the `.app` image) — not covered. The Desktop block runs the CLI fat-jar on the full system JDK; the installer instead bundles a jlinked, stripped runtime and launches the Compose UI, a path that surfaces failures the jar never hits. Build and launch the installer manually — see [docs/knowledge/jpackage-jlink-modules.md](../../../docs/knowledge/jpackage-jlink-modules.md).
 - **iOS Local Network Privacy prompt** — on the first app launch on the simulator iOS may show "Allow Local Network access". Without Allow, `NSNetService.publish()` silently fails. If the iOS block fails on publish — check the prompt manually, grant Allow, restart the smoke.
-- **Android-initiated send (Android → Desktop)** — Android has no programmatic send trigger (intent / UI button / broadcast). The skill checks the reverse direction: Desktop → Android via CLI `send`.
+- **Android-initiated send (Android → Desktop)** — The smoke test checks delivery to Android. Test sending from the phone separately.
 - **Tapping the Notification "Stop" button** — replaced by `am force-stop` or broadcast. That the *button is rendered and works* — verify manually.
 - **Sleep/wake of a real device** — `adb shell input keyevent SLEEP/WAKEUP` is an approximation, not a real power state.
 - **Rotation effects on FGS survivability** — emulator ≠ real device.
@@ -65,7 +65,7 @@ To re-run or debug part of the suite, run the `block-*.sh` scripts directly — 
 | 3.2, 3.3, 4.5 | CLI A + B | `0 → 2 → 3.1 → <target>` |
 | 4 (same-name) | CLI A + B | `0 → 2 → 3.1 → 4` |
 | 4.1, 4.2 | CLI A + B + C | `0 → 2 → 3.1 → 4 → <target>` |
-| 6.2 (iOS receive) | CLI A + iOS app | `0 → 2 → 6.1 → 6.2` |
+| 6.2 (iOS inbound transfers) | CLI A + iOS app | `0 → 2 → 6.1 → 6.2` |
 
 Two constraints when running by hand:
 
@@ -174,14 +174,14 @@ Sends `name RenamedA` to A via stdin; B must see the new name via mDNS republish
 
 Run: `./block-5-android.sh`
 
-SKIP if no adb device connected. If present:
+SKIP when no device is connected. With multiple devices, set `ANDROID_SERIAL` to the intended target before running the skill.
 
-1. `installDebug`
-2. Start activity, wait for `NSD service registered`.
-3. Parse Android port and IP.
-4. `/health` sanity.
-5. Cross-discovery with timing (ms from NSD ready to peer appearing on Desktop A).
-6. Send Desktop → Android via CLI `send`. SKIP if emulator with QEMU NAT (`10.0.2.x`) or Android peer not discovered.
+1. Build the debug APK and install it on the selected device.
+2. Launch Tether and poll its logs up to 12 times for the server port and NSD registration. Stop polling early if both appear. After the last poll, proceed if the server port is known.
+3. Read the device’s Wi-Fi address.
+4. Check `/health` over Wi-Fi on a physical device or via `adb forward` on a [NAT emulator](../../../docs/knowledge/android-emulator-networking.md).
+5. Check that CLI A lists the Android peer. Report the elapsed time from the end of startup polling to this check, including the address lookup and health check.
+6. Send via CLI over Wi-Fi on a physical device. On a NAT emulator, test standalone `/upload` via `adb forward`. Verify the received bytes in the selected folder, which defaults to `Download/Tether`. A document provider outside ADB-visible storage requires manual verification.
 7. `force-stop`.
 
 ### Block 6.1: iOS simulator runtime
@@ -199,7 +199,7 @@ Run: `./block-6.1-ios.sh`
 
 iOS cleanup — in Block 8.
 
-### Block 6.2: iOS receive (peer card, Files and Photos)
+### Block 6.2: iOS inbound transfers (peer card, Files and Photos)
 
 Run: `./block-6.2-ios-receive.sh`
 
@@ -211,7 +211,7 @@ Prerequisite chain: `0 → 2 → 6.1 → 6.2` (CLI A alive, iOS app launched and
    - A `.jpg` (1×1 real JPEG generated via Python + sips) — UTType classifies it as `public.image`.
    - A `.mp4` (1-second H.264 test clip generated via `ffmpeg`) — UTType classifies it as `public.movie`. SKIP if `ffmpeg` is absent.
 3. Assertions:
-   - **`.txt` PASS** — file is present at `<container>/Documents/<name>` (non-media files land directly in `Documents/`, not in a `Tether/` subdirectory) and byte-identical to source.
+   - **`.txt` PASS** — file is present at `<container>/Documents/<name>` and byte-identical to source.
    - **Received card** — inspect the screenshot at the path printed by `CHECK` after the text transfer. Verify that CLI A’s card shows one received file and names the sender. Report the card result separately from the file check. If a prompt obscures the card, dismiss it and rerun the block.
    - **`.jpg` PASS** — file is **absent** from `<container>/Documents/` after a settle period (moved to Photos), and the iOS app log shows `Tether.PhotosSave … saved` for it. If `Tether.PhotosSave` does not surface via `simctl spawn log show` (KydraLog may not route to os_log on simulator), the block falls back to asserting absence alone and notes the log-line is inferred.
    - **`.mp4` PASS / SKIP** — file is **absent** from `<container>/Documents/` (moved to Photos), same log/inferred fallback as `.jpg`. SKIP if `ffmpeg` was unavailable.
@@ -230,7 +230,7 @@ Checks exit code = 0 (last send was AllSent after the retry scenario). The exit 
 
 Run: `./block-8-cleanup.sh` — **always**.
 
-Kills this worktree's CLI instances and keepers (via `smoke_kill_instances`), the Desktop UI JVM (by captured PID, plus a jar-path-scoped backstop for the case where block-1's readiness poll timed out before capturing it), removes the per-run `$SMOKE_DIR` (fifos, logs, PIDs, sent source files, iOS build/launch logs), this run's received files in `$HOME/Downloads/Tether/` (matched by `$SMOKE_SEND_PREFIX`), Android device files, and terminates the iOS simulator app. Scoped to this worktree, so a concurrent smoke run in another worktree is left untouched.
+Stops this worktree’s CLI instances, keepers and Desktop UI, including processes left behind after a startup timeout. Removes the run’s scratch directory and only its own received files from Downloads. On the selected Android device, removes the test files after verifying their contents and stops Tether. Terminates Tether on the selected iOS simulator.
 
 ## Report format
 
@@ -274,13 +274,11 @@ At the end of the run print a markdown report:
 | Device name | rename via stdin | ✓ PASS | peer sees new name in <15s |
 | Desktop CLI A | graceful `quit` | ✓ PASS | exit in 3s |
 | Android | adb device | ✓ PASS | <serial>, model, API |
-| Android | installDebug | ✓ PASS | 4s |
-| Android | FGS + FileServer | ✓ PASS | port=42367 |
-| Android | NSD probing latency | ✓ PASS | 950ms (start→registered) |
-| Android | mDNS publish | ✓ PASS | Tether-<MODEL> |
-| Android | /health (over WiFi) | ✓ PASS | "Tether OK" |
-| Android | cross-discovery | ✓ PASS | 2154ms (launch→peer-on-Desktop) |
-| Android | send Desktop→Android | ✓ PASS | file lands in app Tether dir, diff empty |
+| Android | install on selected device | ✓ PASS | 4s |
+| Android | file server | ✓ PASS | port=42367 |
+| Android | /health | ✓ PASS | "Tether OK" via Wi-Fi or `adb forward` (report which) |
+| Android | mDNS cross-discovery | ✓ PASS | Tether-<MODEL> seen by CLI A, 2154 ms since startup polling ended |
+| Android | send Desktop→Android | ✓ PASS | byte-identical in the selected folder, report CLI over Wi-Fi or standalone upload via `adb forward` |
 | Android | force-stop | ✓ PASS | process killed |
 | iOS | xcodebuild + install | ✓ PASS | UDID=<...>, 28s |
 | iOS | launch | ✓ PASS | pid=<...> |
@@ -289,10 +287,10 @@ At the end of the run print a markdown report:
 | iOS | /health (real bundle) | ✓ PASS | port=55171, "Tether OK" |
 | iOS | /pair X.509 EC P-256 | ✓ PASS | 91 bytes via real Keychain |
 | iOS | Keychain persistence | ✓ PASS | publicKey identical across cold launches |
-| iOS receive | .txt lands in Files | ✓ PASS | byte-identical in Documents/ |
-| iOS receive | Received card | ✓ PASS | screenshot verified, one file from CLI A |
-| iOS receive | .jpg moved to Photos | ✓ PASS | absent from Documents/; Tether.PhotosSave log confirmed / inferred |
-| iOS receive | .mp4 moved to Photos | ✓ PASS | absent from Documents/; Tether.PhotosSave log confirmed / inferred |
+| iOS inbound transfers | .txt lands in Files | ✓ PASS | byte-identical in Documents/ |
+| iOS inbound transfers | Received card | ✓ PASS | screenshot verified, one file from CLI A |
+| iOS inbound transfers | .jpg moved to Photos | ✓ PASS | absent from Documents/; Tether.PhotosSave log confirmed / inferred |
+| iOS inbound transfers | .mp4 moved to Photos | ✓ PASS | absent from Documents/; Tether.PhotosSave log confirmed / inferred |
 | Cleanup | teardown self-check | ✓ PASS | no CLI processes or `$SMOKE_DIR` left after block-8 |
 
 ## Failures
@@ -302,10 +300,10 @@ At the end of the run print a markdown report:
 ## Manual verification required (not covered by smoke)
 
 - Physical iPhone — install via Xcode, verify cross-discovery with Desktop.
-- iOS receive — gallery: open Photos on the device and confirm the transferred image and video appear in Camera Roll. Smoke asserts absence from Files and the Photos-save log (where available), not gallery visibility.
-- iOS receive — real Photos prompt UX: smoke pre-grants `photos-add` via `simctl privacy`; the actual OS permission dialog shown to a real user is not exercised.
-- iOS receive — denied / unsupported codec: smoke only covers the happy path (grant + supported JPEG/H.264). Denied permission or unsupported codec leaves the file in Files; verify manually.
-- **Android-initiated send (Android → Desktop)** — no CLI on Android, the skill checks the reverse direction.
+- iOS inbound transfers — gallery: open Photos on the device and confirm the transferred image and video appear in Camera Roll. Smoke asserts absence from Files and the Photos-save log (where available), not gallery visibility.
+- iOS inbound transfers — real Photos prompt UX: smoke pre-grants `photos-add` via `simctl privacy`; the actual OS permission dialog shown to a real user is not exercised.
+- iOS inbound transfers — denied / unsupported codec: smoke only covers the happy path (grant + supported JPEG/H.264). Denied permission or unsupported codec leaves the file in Files; verify manually.
+- **Android-initiated send and physical device delivery** — exercise both directions on a phone when using the emulator.
 - Notification "Stop" button on Android — verify tap manually; smoke uses `am force-stop`.
 - Sleep/wake real device — `adb input keyevent` ≠ real power state.
 - Rotation persistence — on a real device; emulator is insufficient.
@@ -338,10 +336,7 @@ Don't ask the user for clarification — the skill must be "zero-question": ever
 - **`dns-sd` not on macOS** — unavailable on Linux; secondary mDNS check SKIP with reason "dns-sd not available". Primary check (grep CLI log for `mDNS started`) still works.
 - **`timeout` absent on macOS** — use pattern `( cmd & PID=$!; sleep N; kill $PID )` instead of `timeout`.
 - **FIFO writer keeper died early** — readLine() returns null, CLI exits; check `ps -p $KEEPER`. The keeper is `sleep 600`, so a CLI also self-exits ~10 min after launch; a send/discovery FAIL against a CLI that was alive earlier usually means the run dragged past that window (see Run plan — run back-to-back).
-- **Android emulator in NAT (10.0.2.x)** — cross-discovery works both ways (multicast passes). QEMU user-mode NAT does not proxy host→guest TCP payload: handshake passes, data doesn't arrive. Send block — SKIP at `10.0.2.x`, not FAIL. Health is accessible via `adb forward`. See `docs/knowledge/android-emulator-networking.md`.
 - **`ip route` unreliable on some vendors** (ColorOS, MIUI return subnet instead of src) — use `ip addr show wlan0`.
-- **Multiple adb devices** — pick the first or fail with a clarification. Don't hang the skill on a specific serial.
-- **Receiver downloads path** — Desktop receiver writes to `$HOME/Downloads/Tether/` by default; smoke walks that dir by filename. On Android, the location is app-private — locate by basename under the app's Tether dir, not by parsed path.
 - **Terminal output format** — `[send] done — N/N sent` (success), `[send] partial — N/M sent` (partial), `[send] error — <reason>` (failure). No `savedPath` in the log.
 
 ## What NOT to do
@@ -352,5 +347,5 @@ Don't ask the user for clarification — the skill must be "zero-question": ever
 - **Don't go into `~/Downloads`** beyond your own files — that is user content.
 - **Don't run `./gradlew clean`** — it will eat the cache and slow down the next run.
 - **Don't send anything over the network** other than localhost and `$ANDROID_IP` (the latter — only if an adb device is connected).
-- **Don't guess file destination paths** — verify by filename: walk `$DOWNLOADS_B` (Desktop receiver) or the app-private Tether dir (Android) for the expected filename, then diff against the source.
+- **Don't guess file destination paths** — verify by filename: walk `$DOWNLOADS_B` (Desktop receiver) or ADB-visible shared storage (Android) for the expected filename, then diff against the source.
 - **Don't pin incidental format width** — assert the invariant under test, not a length a legitimate change can vary; and a FAIL right after a deliberate format/behaviour change is drift, not flakiness.

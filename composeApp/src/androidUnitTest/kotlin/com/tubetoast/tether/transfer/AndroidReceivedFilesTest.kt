@@ -30,6 +30,23 @@ class AndroidReceivedFilesTest {
     }
 
     @Test
+    fun `failed opens show the original nested folder for both primary documents and trees`() = runTest {
+        val files = AndroidReceivedFiles(RuntimeEnvironment.getApplication())
+        val authority = "com.android.externalstorage.documents"
+        val root = DocumentsContract.buildTreeDocumentUri(authority, "primary:Documents/Inbox")
+        val media = DocumentsContract.buildDocumentUri(authority, "primary:Download/Tether/docs/today")
+        val chosen = DocumentsContract.buildDocumentUriUsingTree(root, "primary:Documents/Inbox/docs")
+        assertEquals(
+            "Couldn't open the file.\nFiles → Downloads → Tether → docs → today",
+            files.open(OpenTarget.File("/missing", media.toString())),
+        )
+        assertEquals(
+            "Couldn't open the file.\nFiles → Documents → Inbox → docs",
+            files.open(OpenTarget.File("/missing", chosen.toString())),
+        )
+    }
+
+    @Test
     fun `folder uses document MIME type and invalid file hints omit identifiers`() = runTest {
         val app = RuntimeEnvironment.getApplication()
         val folder = "content://com.android.externalstorage.documents/document/primary%3ADownload%2FTether"

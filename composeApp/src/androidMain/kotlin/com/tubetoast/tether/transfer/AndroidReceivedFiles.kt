@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.tubetoast.tether.network.AndroidMediaStoreUploadStorage
 import com.tubetoast.tether.util.tryOpen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -45,9 +46,20 @@ internal class AndroidReceivedFiles(
     }
 
     private fun location(folder: String?): String {
-        val uri = folder?.let { Uri.parse(it) }
-        if (uri == null || !DocumentsContract.isTreeUri(uri)) return "Files → Downloads → Tether"
-        val name = runCatching { context.contentResolver.queryDisplayName(uri) }.getOrNull()
-        return if (name.isNullOrBlank()) "Files" else "Files → $name"
+        val uri = folder?.let(Uri::parse)
+        val path = if (uri == null) {
+            AndroidMediaStoreUploadStorage.defaultSaveLocation
+        } else {
+            runCatching {
+                val id = DocumentsContract.getDocumentId(uri)
+                AndroidMediaStoreUploadStorage.primaryPath(uri, id)
+                    ?: context.contentResolver.queryDisplayName(uri)
+            }.getOrNull()
+        }
+        if (path.isNullOrBlank()) return "Files"
+        val parts = path.split('/').mapIndexed { index, name ->
+            if (index == 0 && name == android.os.Environment.DIRECTORY_DOWNLOADS) "Downloads" else name
+        }
+        return parts.joinToString(" → ", prefix = "Files → ")
     }
 }
