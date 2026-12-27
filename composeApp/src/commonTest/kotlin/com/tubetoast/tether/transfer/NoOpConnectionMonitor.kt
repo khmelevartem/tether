@@ -6,5 +6,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 internal object NoOpConnectionMonitor : ConnectionMonitor {
     override val drops: Flow<ConnectionDrop> = MutableSharedFlow()
 
-    override suspend fun awaitReconnect(sentFiles: Int): Int? = throw UploadInterruptedException("No reconnect")
+    override suspend fun awaitReconnect(sentFiles: Int): TransferCheckpoint? = throw UploadInterruptedException(
+        "No reconnect",
+    )
 }

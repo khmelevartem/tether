@@ -15,7 +15,7 @@ class AndroidPickerCoordinatorTest {
         override val name: String = name
         override val sizeBytes: Long = 0L
 
-        override suspend fun openReadChannel(): ByteReadChannel = ByteReadChannel.Empty
+        override suspend fun openReadChannel(offset: Long): ByteReadChannel = ByteReadChannel.Empty
 
         override fun close() = Unit
     }

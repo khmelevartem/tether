@@ -19,6 +19,6 @@ internal class FakeConnectionMonitor : ConnectionMonitor {
         reconnectResult.value = success
     }
 
-    override suspend fun awaitReconnect(sentFiles: Int): Int? =
-        sentFiles.takeIf { reconnectResult.filterNotNull().first() }
+    override suspend fun awaitReconnect(sentFiles: Int): TransferCheckpoint? =
+        TransferCheckpoint(sentFiles).takeIf { reconnectResult.filterNotNull().first() }
 }

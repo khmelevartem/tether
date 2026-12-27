@@ -41,7 +41,6 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
-import io.ktor.utils.io.jvm.javaio.toInputStream
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -57,6 +56,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withTimeout
 import java.io.File
+import java.net.Socket
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -351,7 +351,7 @@ class FileServerTest {
             )
             val channel = ByteChannel(autoFlush = true)
             val cut = object : FileSource by FakeFileSource("cut", 16L * 1024 * 1024) {
-                override suspend fun openReadChannel(): ByteReadChannel = channel
+                override suspend fun openReadChannel(offset: Long): ByteReadChannel = channel
             }
             val queued = FakeFileSource("queued", 10L)
             runBlocking {
@@ -360,7 +360,7 @@ class FileServerTest {
                     val block = ByteArray(64 * 1024)
                     channel.writeFully(block)
                     receiver.state.first { it is PeerTransferState.ActiveInbound && it.currentFile == "cut" }
-                    assertEquals(1, client.committedCount(remote, reconnect = false))
+                    assertEquals(1, client.transferStatus(remote, reconnect = false)?.received)
                     receiver.onCancel()
                     receiver.onCancel()
                     // Keep the source open. A client waiting for EOF would miss the cancellation.
@@ -408,7 +408,7 @@ class FileServerTest {
                         }
                         receiver.state.first { it is PeerTransferState.ActiveInbound && it.currentFile == "second" }
                         assertEquals(HttpStatusCode.NoContent, probe("cd".repeat(32)).status)
-                        assertEquals(1, receiver.receivedFileCount())
+                        assertEquals(1, receiver.checkpoint()?.received)
                         assertTrue(upload.isActive)
 
                         val response = probe(identity.fingerprint())
@@ -417,6 +417,84 @@ class FileServerTest {
                         assertEquals(1, response.body<Map<String, Int>>()["received"])
                         upload.join()
                         assertTrue(upload.isCancelled)
+                    }
+                }
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `reconnect appends only the matching suffix to a reserved file and reports its full size`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val sender = "ab".repeat(32)
+        val receiver = registry.engineFor(PeerIdentity(sender))
+        val root = Files.createTempDirectory("resume-upload").toFile().also(cleanupPaths::add)
+        val files = FileUploadStorage(root.absolutePath, JvmUploadStorageBackend(root.absolutePath))
+        val prefix = CompletableDeferred<Unit>()
+        val storage = object : UploadStorage by files {
+            override fun openSink(handle: UploadHandle): UploadSink {
+                val sink = files.openSink(handle)
+                var bytes = 0
+                return UploadSink({ buffer, length ->
+                    sink.write(buffer, length)
+                    bytes += length
+                    if (bytes == 3) prefix.complete(Unit)
+                }, sink.close)
+            }
+        }
+        val port = newServer(root, registry = registry, storage = storage).start()
+        val url = "http://localhost:$port"
+        try {
+            HttpClient(CIO).use { client ->
+                runBlocking {
+                    withTimeout(12.seconds) {
+                        receiver.handleInbound(ReceiveEvent.Started(1))
+                        Socket("localhost", port).use { socket ->
+                            val request = "POST /upload?name=file HTTP/1.1\r\nHost: localhost\r\n" +
+                                "$FINGERPRINT_HEADER: $sender\r\n$UPLOAD_HEADER: -1\r\nContent-Length: 6\r\n\r\nabc"
+                            socket.getOutputStream().write(request.toByteArray())
+                            prefix.await()
+                            repeat(2) {
+                                val probe = client.post("$url/transfer-status?reconnect=true") {
+                                    header(FINGERPRINT_HEADER, sender)
+                                    header(RECEIVER_HEADER, identity.fingerprint())
+                                    header(UPLOAD_HEADER, -1)
+                                }
+                                assertEquals("3", probe.headers[OFFSET_HEADER])
+                            }
+                        }
+
+                        suspend fun suffix(
+                            name: String = "file",
+                            from: Long? = -1,
+                            offset: Long? = 3,
+                            body: String = "def",
+                            peer: String? = sender,
+                        ) = client
+                            .post("$url/upload?name=$name") {
+                                peer?.let { header(FINGERPRINT_HEADER, it) }
+                                header(UPLOAD_HEADER, 2)
+                                from?.let { header(RESUME_HEADER, it) }
+                                offset?.let { header(OFFSET_HEADER, it) }
+                                setBody(body.encodeToByteArray())
+                            }.status
+                        assertEquals(HttpStatusCode.BadRequest, suffix(from = null))
+                        assertEquals(HttpStatusCode.BadRequest, suffix(offset = null))
+                        assertEquals(HttpStatusCode.BadRequest, suffix(offset = Long.MAX_VALUE))
+                        assertEquals(HttpStatusCode.RequestTimeout, suffix(peer = null))
+                        assertEquals(HttpStatusCode.RequestTimeout, suffix(name = "other"))
+                        assertEquals(HttpStatusCode.RequestTimeout, suffix(from = 9))
+                        assertEquals(HttpStatusCode.RequestTimeout, suffix(offset = 2, body = "cdef"))
+                        assertEquals(HttpStatusCode.RequestTimeout, suffix(body = "de"))
+                        assertEquals(HttpStatusCode.OK, suffix())
+                        assertEquals(HttpStatusCode.RequestTimeout, suffix())
+                        assertEquals("abcdef", root.listFiles()!!.single().readText())
+                        val state = assertIs<PeerTransferState.ActiveInbound>(receiver.state.value)
+                        assertEquals(6L, state.receivedBytes)
+                        assertEquals(6L, assertIs<PerFileStatus.Done>(state.perFile.single()).size)
                     }
                 }
             }
@@ -688,12 +766,8 @@ class FileServerTest {
                     createdDirs = emptyList(),
                 )
 
-            override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long {
-                val dest = File(handle.destination)
-                val bytes = body.toInputStream().readBytes()
-                dest.writeBytes(bytes)
-                return bytes.size.toLong()
-            }
+            override fun openSink(handle: UploadHandle): UploadSink =
+                JvmUploadStorageBackend(tmpDir.absolutePath).openSink(handle.destination)
 
             override fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit) {
                 error("simulated commit failure")

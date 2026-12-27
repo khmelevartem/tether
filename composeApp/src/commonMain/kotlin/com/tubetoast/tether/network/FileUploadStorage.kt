@@ -1,7 +1,5 @@
 package com.tubetoast.tether.network
 
-import io.ktor.utils.io.ByteReadChannel
-
 internal class FileUploadStorage(
     private val root: String,
     private val backend: UploadStorageBackend,
@@ -37,8 +35,7 @@ internal class FileUploadStorage(
         }
     }
 
-    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long =
-        backend.writeBody(body, handle.destination, onProgress)
+    override fun openSink(handle: UploadHandle): UploadSink = backend.openSink(handle.destination)
 
     override fun abort(handle: UploadHandle) {
         backend.deleteFileIfExists(handle.destination)

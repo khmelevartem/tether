@@ -22,6 +22,7 @@ import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PeerUnreachableException
 import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.transfer.ReceiveEvent
+import com.tubetoast.tether.transfer.TransferCheckpoint
 import com.tubetoast.tether.transfer.toPeerIdentity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -106,8 +107,8 @@ class CliSendTest {
                     inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
-                            sendOne = { source, onProgress ->
-                                peerFileSender.send(source, onProgress)
+                            sendOne = { source, offset, onProgress ->
+                                peerFileSender.send(source, offset, onProgress)
                             },
                             connectionMonitor = NoOpConnectionMonitor,
                         )
@@ -372,7 +373,7 @@ class CliSendTest {
                     inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
-                            sendOne = { _, _ -> awaitCancellation() },
+                            sendOne = { _, _, _ -> awaitCancellation() },
                             connectionMonitor = NoOpConnectionMonitor,
                         )
                     },
@@ -424,7 +425,7 @@ class CliSendTest {
         val reconnectMonitor = object : ConnectionMonitor {
             override val drops = dropChannel.receiveAsFlow()
 
-            override suspend fun awaitReconnect(sentFiles: Int): Int = sentFiles
+            override suspend fun awaitReconnect(sentFiles: Int) = TransferCheckpoint(sentFiles)
         }
 
         var sendCallCount = 0
@@ -439,13 +440,13 @@ class CliSendTest {
                     inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
-                            sendOne = { source, onProgress ->
+                            sendOne = { source, offset, onProgress ->
                                 sendCallCount++
                                 if (sendCallCount == 1) {
                                     sendStarted.complete(Unit)
                                     awaitCancellation()
                                 }
-                                reconnectSender.send(source, onProgress)
+                                reconnectSender.send(source, offset, onProgress)
                             },
                             connectionMonitor = reconnectMonitor,
                         )
@@ -773,12 +774,12 @@ class CliSendTest {
                     inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
-                            sendOne = { source, onProgress ->
+                            sendOne = { source, offset, onProgress ->
                                 val n = callCount.incrementAndGet()
                                 if (n == failOnCall) {
                                     throw PeerUnreachableException(RuntimeException("forced failure on call $n"))
                                 }
-                                peerFileSender.send(source, onProgress)
+                                peerFileSender.send(source, offset, onProgress)
                             },
                             connectionMonitor = NoOpConnectionMonitor,
                         )

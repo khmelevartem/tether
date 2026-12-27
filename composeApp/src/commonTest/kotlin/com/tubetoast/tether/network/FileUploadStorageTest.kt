@@ -45,7 +45,7 @@ class FileUploadStorageTest {
             return result
         }
 
-        override suspend fun writeBody(body: ByteReadChannel, destination: String, onProgress: OnWrite): Long = 0L
+        override fun openSink(destination: String): UploadSink = error("Unexpected open")
     }
 
     @Test
@@ -139,5 +139,18 @@ class FileUploadStorageTest {
 
         assertEquals(listOf("/real/root/sub/child/file.txt"), backend.deletedFiles)
         assertEquals(listOf("/real/root/sub/child", "/real/root/sub"), backend.deletedDirs)
+    }
+}
+
+internal suspend fun UploadStorage.writeBody(
+    body: ByteReadChannel,
+    handle: UploadHandle,
+    onProgress: suspend (Long) -> Unit = {},
+): Long {
+    val sink = openSink(handle)
+    return try {
+        streamUploadBody(body, onProgress) { bytes, length -> sink.write(bytes, length) }
+    } finally {
+        sink.close()
     }
 }

@@ -8,9 +8,13 @@ internal fun fakeBatchSender(
     pauseChannel: kotlinx.coroutines.channels.Channel<Unit>? = null,
 ): () -> BatchSender = {
     BatchSender(
-        sendOne = sendOneOverride ?: { src, onProgress ->
-            pauseChannel?.receive()
-            onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+        sendOne = { src, _, onProgress ->
+            if (sendOneOverride != null) {
+                sendOneOverride(src, onProgress)
+            } else {
+                pauseChannel?.receive()
+                onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+            }
         },
         connectionMonitor = FakeConnectionMonitor(),
         progressThrottle = 100.milliseconds,

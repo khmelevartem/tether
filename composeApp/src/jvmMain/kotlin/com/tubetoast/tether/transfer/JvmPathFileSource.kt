@@ -1,11 +1,13 @@
 package com.tubetoast.tether.transfer
 
 import io.ktor.utils.io.jvm.javaio.toByteReadChannel
+import java.io.IOException
 import java.io.InputStream
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.exists
-import kotlin.io.path.inputStream
 
 class JvmPathFileSource(
     private val path: Path,
@@ -14,15 +16,22 @@ class JvmPathFileSource(
     override val name: String = path.fileName.toString()
     override val relativePath: String = relativePath
     override val sizeBytes: Long? = if (path.exists()) Files.size(path) else null
+    private val modified = sizeBytes?.let { Files.getLastModifiedTime(path) }
 
     private var openStream: InputStream? = null
 
-    override suspend fun openReadChannel() = if (!path.exists()) {
-        throw UnreadableSourceException(name)
-    } else {
-        val stream = path.inputStream()
+    override suspend fun openReadChannel(offset: Long) = try {
+        close()
+        if (offset > 0 && (Files.size(path) != sizeBytes || Files.getLastModifiedTime(path) != modified)) {
+            throw UnreadableSourceException(name)
+        }
+        val channel = FileChannel.open(path)
+        val stream = Channels.newInputStream(channel)
         openStream = stream
+        channel.position(offset)
         stream.toByteReadChannel()
+    } catch (e: IOException) {
+        throw UnreadableSourceException(name, e)
     }
 
     override fun close() {

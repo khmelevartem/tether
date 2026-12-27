@@ -5,7 +5,6 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.webkit.MimeTypeMap
-import io.ktor.utils.io.ByteReadChannel
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.info
 import ru.pocketbyte.kydra.log.warn
@@ -60,8 +59,8 @@ internal class AndroidTreeUploadStorage(
         }
     }
 
-    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long =
-        handle.writeContentUri(body, onProgress, resolver::openOutputStream)
+    override fun openSink(handle: UploadHandle): UploadSink =
+        handle.openContentUri(resolver::openOutputStream)
 
     override fun abort(handle: UploadHandle) = synchronized(lock) {
         try {

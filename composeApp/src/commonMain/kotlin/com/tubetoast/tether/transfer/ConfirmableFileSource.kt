@@ -7,7 +7,7 @@ import kotlin.concurrent.atomics.AtomicBoolean
 /**
  * Decorates [inner] with a delivery-confirmation callback. [onDeliveredConfirmed] fires exactly
  * once, the first time the sender confirms this source was delivered (HTTP-200 ack). It never
- * fires on failure, cancel, or drop, and is independent of [close] (per-attempt resource release).
+ * fires on failure, cancel, or drop, and is independent of [close].
  * Thread-safe; idempotent across retries.
  */
 internal class ConfirmableFileSource(

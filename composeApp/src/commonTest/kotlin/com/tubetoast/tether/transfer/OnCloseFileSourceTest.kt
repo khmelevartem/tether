@@ -30,7 +30,7 @@ class OnCloseFileSourceTest {
             override val sizeBytes: Long? = null
             override val materializesLazily = false
 
-            override suspend fun openReadChannel(): ByteReadChannel = ByteReadChannel(ByteArray(0))
+            override suspend fun openReadChannel(offset: Long): ByteReadChannel = ByteReadChannel(ByteArray(0))
 
             override fun close() = throw RuntimeException("inner close failed")
         }
@@ -50,7 +50,7 @@ class OnCloseFileSourceTest {
         override val sizeBytes: Long? = null
         override val materializesLazily = false
 
-        override suspend fun openReadChannel(): ByteReadChannel = ByteReadChannel(ByteArray(0))
+        override suspend fun openReadChannel(offset: Long): ByteReadChannel = ByteReadChannel(ByteArray(0))
 
         override fun close() = Unit
     }

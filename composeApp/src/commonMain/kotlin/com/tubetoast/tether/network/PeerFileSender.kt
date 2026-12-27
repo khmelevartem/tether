@@ -9,6 +9,7 @@ import com.tubetoast.tether.transfer.ConnectionMonitor
 import com.tubetoast.tether.transfer.FileSource
 import com.tubetoast.tether.transfer.PeerUnreachableException
 import com.tubetoast.tether.transfer.ReceiverCancelledException
+import com.tubetoast.tether.transfer.TransferCheckpoint
 import com.tubetoast.tether.transfer.UnreadableSourceException
 import com.tubetoast.tether.transfer.UploadInterruptedException
 import com.tubetoast.tether.transfer.toPeerIdentity
@@ -31,15 +32,15 @@ class PeerFileSender(
     }
     override val drops = address.filter { it == null }.map { ConnectionDrop }
 
-    override suspend fun awaitReconnect(sentFiles: Int): Int? {
+    override suspend fun awaitReconnect(sentFiles: Int): TransferCheckpoint? {
         while (true) {
             val discovered = address.first()
             val device = discovered ?: lastAddress ?: return null
-            val received = fileClient.committedCount(device, reconnect = true, attemptId = attemptId)
-            if (received != null) {
-                if (received != sentFiles && received != sentFiles + 1) return null
+            val checkpoint = fileClient.transferStatus(device, reconnect = true, attemptId = attemptId)
+            if (checkpoint != null) {
+                if (checkpoint.received != sentFiles && checkpoint.received != sentFiles + 1) return null
                 if (discovered == null) discoveredDevicesStore.restoreIfAbsent(device)
-                return received
+                return checkpoint
             }
             delay(250L)
         }
@@ -60,34 +61,33 @@ class PeerFileSender(
         throw PeerUnreachableException()
     }
 
+    /** The caller keeps the source open across reconnects and closes it after the last attempt. */
     suspend fun send(
         source: FileSource,
+        offset: Long = 0L,
         onProgress: (bytesTransferred: Long, totalBytes: Long?) -> Unit,
     ) {
-        attemptId = Random.nextLong()
         val device = address.first() ?: throw UploadInterruptedException("Peer missing from discovery")
         lastAddress = device
-        try {
-            when (
-                val result = fileClient.send(
-                    device = device,
-                    channel = source.openReadChannel(),
-                    fileName = source.relativePath,
-                    totalBytes = source.sizeBytes,
-                    attemptId = attemptId,
-                    onProgress = onProgress,
-                )
-            ) {
-                is SendResult.Success -> Unit
-                SendResult.ReceiverCancelled -> throw ReceiverCancelledException()
-                is SendResult.Failure -> when (result.kind) {
-                    SendResult.Failure.Kind.Unreadable -> throw UnreadableSourceException(source.name)
-                    SendResult.Failure.Kind.Interrupted -> throw UploadInterruptedException(result.reason)
-                    SendResult.Failure.Kind.Rejected -> throw PeerUnreachableException(RuntimeException(result.reason))
-                }
+        val upload = FileClient.Upload(Random.nextLong(), offset, attemptId)
+        attemptId = upload.id
+        when (
+            val result = fileClient.send(
+                device = device,
+                channel = source.openReadChannel(offset),
+                fileName = source.relativePath,
+                totalBytes = source.sizeBytes,
+                upload = upload,
+                onProgress = onProgress,
+            )
+        ) {
+            is SendResult.Success -> Unit
+            SendResult.ReceiverCancelled -> throw ReceiverCancelledException()
+            is SendResult.Failure -> when (result.kind) {
+                SendResult.Failure.Kind.Unreadable -> throw UnreadableSourceException(source.name)
+                SendResult.Failure.Kind.Interrupted -> throw UploadInterruptedException(result.reason)
+                SendResult.Failure.Kind.Rejected -> throw PeerUnreachableException(RuntimeException(result.reason))
             }
-        } finally {
-            source.close()
         }
     }
 }

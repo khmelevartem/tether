@@ -159,7 +159,7 @@ The same Tether JVM binary ships on Windows, Linux, and macOS. The macOS host is
 
 - Opening the device list on iOS, macOS Sequoia 15+, or Desktop JVM on macOS Sequoia 15+ shows the Tether rationale screen, then the OS Local Network prompt, then the populating list. On macOS Sonoma 14 and earlier, no rationale and no OS prompt — the list populates directly.
 - Picking a file or sharing one into Tether, on any platform, opens the system picker / share sheet without any prior permission dialog.
-- Received files appear in the [default save location](../../file-transfer/spec.md#platform-notes) without a permission prompt. On Desktop JVM running on macOS, the OS prompts for Downloads access on the first receive.
+- Tether saves received files in the [default save location](../../file-transfer/spec.md#platform-notes) without requesting broad storage access. On macOS, Tether explains why it needs access to Downloads before requesting it.
 - On Android, the first launch shows the Tether rationale screen, then the `POST_NOTIFICATIONS` prompt. Denying once still re-prompts on the next launch; denying twice surfaces the in-app "Open Settings" affordance. The transfer service runs either way.
 - A denied notification permission on iOS, macOS, or Desktop JVM on macOS does not prevent transfers; the in-app "Received" list is the surface.
 - Denying iOS Local Network produces an empty device list with "Open Settings"; tapping it lands on Tether's permission row, not the settings root.
