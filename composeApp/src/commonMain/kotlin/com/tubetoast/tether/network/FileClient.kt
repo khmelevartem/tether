@@ -200,7 +200,7 @@ open class FileClient(
             "sending '$fileName' from byte $offset (${remaining ?: "unknown"} remaining) → ${device.host}:${device.port}"
         }
         return try {
-            sendInternal(device, channel, fileName, remaining, upload) { sent, _ ->
+            sendInternal(device, channel, fileName, remaining, upload) { sent ->
                 onProgress?.invoke(offset + sent, totalBytes)
             }
         } catch (_: ReceiverCancelledException) {
@@ -230,7 +230,7 @@ open class FileClient(
         fileName: String,
         totalBytes: Long?,
         upload: Upload?,
-        onProgress: ((Long, Long?) -> Unit)?,
+        onProgress: (Long) -> Unit,
     ): SendResult = coroutineScope {
         val bytesSent = MutableStateFlow(0L)
         val pipe = ByteChannel(autoFlush = true)
@@ -262,9 +262,9 @@ open class FileClient(
             }
         }
         val copyJob = launch {
-            copyWithProgress(channel, pipe, fileName, totalBytes) { sent, total ->
+            copyWithProgress(channel, pipe, fileName, totalBytes) { sent ->
                 bytesSent.value = sent
-                onProgress?.invoke(sent, total)
+                onProgress(sent)
             }
         }
         try {
@@ -340,7 +340,7 @@ private suspend fun copyWithProgress(
     destination: ByteChannel,
     fileName: String,
     totalBytes: Long?,
-    onProgress: (Long, Long?) -> Unit,
+    onProgress: (Long) -> Unit,
 ) {
     val buffer = ByteArray(COPY_BUFFER_SIZE)
     var transferred = 0L
@@ -356,7 +356,7 @@ private suspend fun copyWithProgress(
             if (bytesRead > 0) {
                 destination.writeFully(buffer, 0, bytesRead)
                 transferred += bytesRead
-                onProgress(transferred, totalBytes)
+                onProgress(transferred)
             }
         }
         source.closedCause?.let { throw UnreadableSourceException(fileName, it) }

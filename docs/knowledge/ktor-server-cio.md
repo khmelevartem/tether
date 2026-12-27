@@ -47,12 +47,10 @@ If you see "Ktor server is JVM-only" in a doc, treat it as historical context. T
 
 ---
 
-## POSIX `fwrite` discards short-write errors
+## Check POSIX writes and close before committing an upload
 
-Not a Ktor gotcha but adjacent — when streaming a body to disk via `fopen`/`fwrite` on Native:
+On Apple platforms, count a chunk toward the [reconnect offset](../engineering/file-transfer-wire.md#cancellation-and-reconnect) only when `fwrite` reports the full byte count. A short write fails the upload.
 
-- `fwrite` returns the number of items actually written. On a short write (disk full, quota exceeded, I/O error) it returns less than requested and sets `ferror(file)`.
-- Discarding the return value silently produces truncated files. JVM's `OutputStream.write` raises an exception in the same condition; the POSIX equivalent has to be checked manually.
-- Always also `fflush(file) != 0`-check before responding success — stdio buffers may surface a deferred error there rather than in `fwrite` itself.
+Keep the stream open across reconnects. Commit the file only after `fclose` succeeds so a buffered write error cannot produce a successful receipt.
 
-**Reference:** [`FileServer.apple.kt`](../../composeApp/src/appleMain/kotlin/com/tubetoast/tether/network/FileServer.apple.kt) — `AppleUploadStorage.writeBody`.
+**Reference:** [Apple upload storage](../../composeApp/src/appleMain/kotlin/com/tubetoast/tether/network/AppleUploadStorageBackend.kt).

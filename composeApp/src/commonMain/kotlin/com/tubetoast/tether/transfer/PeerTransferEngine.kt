@@ -306,7 +306,8 @@ class PeerTransferEngine(
             !event.senderCancelled &&
             active != null &&
             event.received < active.totalFiles &&
-            active.perFile.lastOrNull() is PerFileStatus.InProgress
+            active.perFile.lastOrNull() is PerFileStatus.InProgress &&
+            !uploads.currentAttemptRetired
         ) {
             // The sender's cancellation probe can arrive before the upload socket reports a broken pipe.
             applyInbound(ReceiveEvent.ConnectionLost)

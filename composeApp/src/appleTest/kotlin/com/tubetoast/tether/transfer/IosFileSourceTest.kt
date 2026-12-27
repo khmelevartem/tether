@@ -14,6 +14,7 @@ import platform.Foundation.NSURL
 import platform.posix.fclose
 import platform.posix.fopen
 import platform.posix.fwrite
+import platform.posix.rename
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -151,6 +152,21 @@ class IosFileSourceTest {
         // loadFileRepresentation vends an OS-made copy, so moving it out must not consume the
         // provider's backing file — this is what makes the retry above re-readable, not luck.
         assertTrue(NSFileManager.defaultManager.fileExistsAtPath(path), "source file must survive materialization")
+    }
+
+    @Test
+    fun `resume rejects a same-size replacement`() = runTest {
+        val dir = tempDirs.newDir()
+        val path = writeTempFile(dir, "source.bin", byteArrayOf(1, 2, 3))
+        val source = securityScopedFileSource(NSURL.fileURLWithPath(path), "source.bin", sizeBytes = 3)
+        try {
+            assertEquals(3, source.drain(3).size)
+            val replacement = writeTempFile(dir, "other.bin", byteArrayOf(4, 5, 6))
+            assertEquals(0, rename(replacement, path))
+            assertFailsWith<UnreadableSourceException> { source.openReadChannel(1L) }
+        } finally {
+            source.close()
+        }
     }
 
     @Test

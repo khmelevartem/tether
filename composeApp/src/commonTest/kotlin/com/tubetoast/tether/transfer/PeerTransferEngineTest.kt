@@ -148,6 +148,24 @@ class PeerTransferEngineTest {
     }
 
     @Test
+    fun `sender skipping the last file after a checkpoint closes the receipt immediately`() = runTest {
+        for (saved in 0..1) {
+            val engine = buildEngine(scope = backgroundScope)
+            engine.handleInbound(ReceiveEvent.Started(saved + 1))
+            if (saved == 1) engine.handleInbound(ReceiveEvent.FileCompleted("first", "/first", 10L))
+            val file = engine.interruptUpload()
+            assertEquals(TransferCheckpoint(saved, 2), engine.checkpoint(true, 1))
+
+            assertTrue(engine.handleInbound(ReceiveEvent.BatchCompleted(saved)))
+            val receipt = assertIs<PeerTransferState.Received>(engine.state.value)
+            assertEquals(saved, receipt.received)
+            assertEquals(saved + 1, receipt.total)
+            assertEquals(PartialOutcome.FilesUnreadable(1), receipt.partialReason)
+            assertEquals(1, file.aborts)
+        }
+    }
+
+    @Test
     fun `repeated disconnects keep the same sink and timeout aborts it once`() = runTest {
         val engine = engineInActiveInbound()
         val file = engine.interruptUpload()

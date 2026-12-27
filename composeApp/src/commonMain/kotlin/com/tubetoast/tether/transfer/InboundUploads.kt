@@ -22,6 +22,8 @@ internal class InboundUploads(
     private var file: InboundFile? = null
     private var fileGuard: Job? = null
 
+    val currentAttemptRetired: Boolean get() = current?.id in retired
+
     suspend fun reset(receiverCancelled: Boolean) {
         retired.clear()
         discard(receiverCancelled)

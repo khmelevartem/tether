@@ -32,14 +32,15 @@ import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLFileSizeKey
 import platform.Foundation.NSUUID
-import platform.posix.SEEK_END
 import platform.posix.SEEK_SET
 import platform.posix.fclose
 import platform.posix.feof
+import platform.posix.fileno
 import platform.posix.fopen
 import platform.posix.fread
 import platform.posix.fseek
-import platform.posix.ftell
+import platform.posix.fstat
+import platform.posix.stat
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.warn
 import ru.pocketbyte.kydra.log.wrapper.withTag
@@ -68,6 +69,16 @@ internal class IosFileSource(
     override val name: String = relativePath.substringAfterLast('/')
     private var accessStarted = false
     private var readerJob: Job? = null
+    private var original: Version? = null
+
+    private data class Version(
+        val device: Int,
+        val inode: ULong,
+        val size: Long,
+        val seconds: Long,
+        val nanos: Long,
+    )
+
     private var closed = false
 
     override suspend fun openReadChannel(offset: Long): ByteReadChannel {
@@ -94,17 +105,34 @@ internal class IosFileSource(
         val readerScope = CoroutineScope(currentCoroutineContext() + Dispatchers.IO)
         withContext(Dispatchers.IO) {
             val file = fopen(path, "rb") ?: throw UnreadableSourceException(name)
-            readerJob = readerScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                try {
-                    if (offset > 0 &&
-                        (
-                            fseek(file, 0L, SEEK_END) != 0 ||
-                                (sizeBytes != null && ftell(file) != sizeBytes) ||
-                                fseek(file, offset, SEEK_SET) != 0
+            try {
+                memScoped {
+                    val info = alloc<stat>()
+                    if (fstat(fileno(file), info.ptr) != 0) throw UnreadableSourceException(name)
+                    val current =
+                        Version(
+                            info.st_dev,
+                            info.st_ino,
+                            info.st_size,
+                            info.st_mtimespec.tv_sec,
+                            info.st_mtimespec.tv_nsec,
                         )
+                    if (offset == 0L) {
+                        original = current
+                    } else if (current != original ||
+                        offset > info.st_size ||
+                        (sizeBytes != null && info.st_size != sizeBytes) ||
+                        fseek(file, offset, SEEK_SET) != 0
                     ) {
                         throw UnreadableSourceException(name)
                     }
+                }
+            } catch (e: Throwable) {
+                fclose(file)
+                throw e
+            }
+            readerJob = readerScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
                     memScoped {
                         val buf = allocArray<ByteVar>(READ_BUFFER_SIZE)
                         while (true) {

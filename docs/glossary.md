@@ -9,6 +9,7 @@ Sections are in fixed order. Each entry is one line: bold term, 1–2 sentence d
 User-facing concepts. The vocabulary [`spec-writer`](../.codex/agents/spec-writer.toml) and [`ux-expert`](../.codex/agents/ux-expert.toml) use.
 
 - **Transfer** — one user-initiated send of one or more files from one device to another.
+- **Receipt** — the receiver’s in-app summary of how many files were saved and, for a partial transfer, why some files are missing. It stays on the sender’s card until dismissal or the next transfer with that peer, even when system notifications are off (see [Received](product/features/file-transfer/ux-brief.md#6-received-inbound-complete)).
 - **Pairing** — the one-time consent step where two devices agree to recognise each other for future transfers without re-prompting, gated by SAS comparison. _Avoid:_ handshake, trust establishment; PIN entry, code entry (pairing compares a SAS, it does not take an entered secret).
 - **Trusted device** — a device that completed pairing and may initiate or accept transfers without re-confirmation. _Avoid:_ known device, friend, contact.
 - **Device list** — the user-visible list of trusted devices on a given device.
