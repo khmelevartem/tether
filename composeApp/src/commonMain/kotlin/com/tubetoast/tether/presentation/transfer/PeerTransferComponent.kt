@@ -210,8 +210,14 @@ class PeerTransferComponent(
         }
     }
 
-    internal fun retainOfflineReceipt(onDismiss: () -> Unit): Boolean {
-        if (!engine.state.value.isInbound) return false
+    internal fun retainOfflineTransfer(onDismiss: () -> Unit): Boolean {
+        val state = engine.state.value
+        if (state is PeerTransferState.Idle ||
+            state is PeerTransferState.Sent ||
+            state is PeerTransferState.Cancelled
+        ) {
+            return false
+        }
         mutablePeer.update { it.copy(isOnline = false) }
         onOfflineDismiss = onDismiss
         return true

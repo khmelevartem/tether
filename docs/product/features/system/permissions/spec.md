@@ -95,7 +95,7 @@ Runtime prompts only. Compile-time declarations are listed per platform below.
 
 - Local Network discovery — no runtime grant on currently supported API levels; the system mDNS API works under the multicast manifest declaration. The same `CHANGE_WIFI_MULTICAST_STATE` covers the host-side multi-interface mDNS path used when this Android device is sharing Wi-Fi as a hotspot (see [hotspot-transfer.md](../../hotspot-transfer/spec.md)); no additional grant is needed there.
 - File send — the system photo picker, the system file/folder picker, and the OS share sheet all return scoped per-file references without `READ_MEDIA_*` or `MANAGE_EXTERNAL_STORAGE`.
-- File save — Tether writes to public `Downloads/Tether/` via the OS-managed Downloads collection without `WRITE_EXTERNAL_STORAGE` (legacy, replaced by scoped storage on API 29+; Tether targets API 34+).
+- File save — by default, Tether writes to the Tether folder in the system Downloads collection without `WRITE_EXTERNAL_STORAGE`.
 
 ## iOS
 
@@ -159,7 +159,7 @@ The same Tether JVM binary ships on Windows, Linux, and macOS. The macOS host is
 
 - Opening the device list on iOS, macOS Sequoia 15+, or Desktop JVM on macOS Sequoia 15+ shows the Tether rationale screen, then the OS Local Network prompt, then the populating list. On macOS Sonoma 14 and earlier, no rationale and no OS prompt — the list populates directly.
 - Picking a file or sharing one into Tether, on any platform, opens the system picker / share sheet without any prior permission dialog.
-- Saving a received file lands it in the publicly-visible folder for that OS (`Downloads/Tether/` on Android; `On My iPhone → Tether/` on iOS; `~/Downloads/Tether/` on macOS and Desktop) without any prior prompt — except on Desktop JVM running on macOS, where the user sees the OS Downloads-folder TCC prompt on the first receive.
+- Received files appear in the [default save location](../../file-transfer/spec.md#platform-notes) without a permission prompt. On Desktop JVM running on macOS, the OS prompts for Downloads access on the first receive.
 - On Android, the first launch shows the Tether rationale screen, then the `POST_NOTIFICATIONS` prompt. Denying once still re-prompts on the next launch; denying twice surfaces the in-app "Open Settings" affordance. The transfer service runs either way.
 - A denied notification permission on iOS, macOS, or Desktop JVM on macOS does not prevent transfers; the in-app "Received" list is the surface.
 - Denying iOS Local Network produces an empty device list with "Open Settings"; tapping it lands on Tether's permission row, not the settings root.

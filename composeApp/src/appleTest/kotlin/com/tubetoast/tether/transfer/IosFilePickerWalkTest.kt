@@ -3,6 +3,7 @@
 package com.tubetoast.tether.transfer
 
 import com.tubetoast.tether.TempDirs
+import io.ktor.utils.io.readAvailable
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.Dispatchers
@@ -159,58 +160,81 @@ class IosFilePickerWalkTest {
     }
 
     @Test
-    fun `scope released exactly once after all children closed`() = runTest {
-        val root = tempDirs.newDir()
-        val folderPath = "$root/RefCountFolder"
-        createDir(folderPath)
-        createFile("$folderPath/a.txt")
-        createFile("$folderPath/b.txt")
-        createFile("$folderPath/c.txt")
-
-        val folderUrl = NSURL.fileURLWithPath(folderPath)
+    fun `retrying the last child reacquires and releases the original folder grant per attempt`() = runTest {
+        val folder = tempDirs.newDir()
+        createFile("$folder/only.txt")
+        val original = NSURL.fileURLWithPath(folder)
         val picker = IosFilePicker(viewControllerProvider = { null })
-        var releaseCount = 0
-        val sources = withContext(Dispatchers.IO) {
-            picker.walkFolderInternal(folderUrl, onScopeReleased = { releaseCount++ })
+        var starts = 0
+        var stops = 0
+        val source = picker
+            .walkFolderInternal(
+                original,
+                startScope = {
+                    assertTrue(it === original)
+                    starts++
+                    true
+                },
+                onScopeReleased = { stops++ },
+            ).single()
+        repeat(3) { attempt ->
+            val channel = source.openReadChannel()
+            assertEquals(attempt + 2, starts)
+            assertEquals(attempt + 1, stops)
+            val first = ByteArray(1)
+            assertEquals(1, channel.readAvailable(first, 0, 1))
+            assertEquals(1.toByte(), first.single())
+            source.close()
+            source.close()
+            assertEquals(starts, stops)
         }
-
-        assertEquals(3, sources.size, "expected 3 sources: ${sources.map { it.relativePath }}")
-        assertEquals(0, releaseCount, "scope must not be released before any close")
-
-        sources[0].close()
-        assertEquals(0, releaseCount, "scope must not be released after first close")
-
-        sources[1].close()
-        assertEquals(0, releaseCount, "scope must not be released after second close")
-
-        sources[2].close()
-        assertEquals(1, releaseCount, "scope must be released exactly once after last close")
     }
 
     @Test
-    fun `double close on one child does not double-decrement`() = runTest {
-        val root = tempDirs.newDir()
-        val folderPath = "$root/DoubleClose"
-        createDir(folderPath)
-        createFile("$folderPath/x.txt")
-        createFile("$folderPath/y.txt")
-
-        val folderUrl = NSURL.fileURLWithPath(folderPath)
+    fun `early exit after one of three children leaves no folder grants outstanding`() = runTest {
+        val folder = tempDirs.newDir()
+        repeat(3) { createFile("$folder/$it.txt") }
         val picker = IosFilePicker(viewControllerProvider = { null })
-        var releaseCount = 0
-        val sources = withContext(Dispatchers.IO) {
-            picker.walkFolderInternal(folderUrl, onScopeReleased = { releaseCount++ })
-        }
+        var starts = 0
+        var stops = 0
+        val sources = picker.walkFolderInternal(
+            NSURL.fileURLWithPath(folder),
+            startScope = {
+                starts++
+                true
+            },
+            onScopeReleased = { stops++ },
+        )
+        assertEquals(3, sources.size)
+        assertEquals(1, starts)
+        assertEquals(1, stops)
+        assertEquals(1, sources.first().openReadChannel().readAvailable(ByteArray(1), 0, 1))
+        assertEquals(2, starts)
+        sources.first().close()
+        assertEquals(2, stops)
+    }
 
-        assertEquals(2, sources.size)
-
-        // Close one child twice — idempotent; must not double-decrement the ref-count.
-        sources[0].close()
-        sources[0].close()
-        assertEquals(0, releaseCount, "double-close must not trigger release prematurely")
-
-        // Close the remaining child — should now release exactly once.
-        sources[1].close()
-        assertEquals(1, releaseCount, "scope must be released exactly once after all unique closes")
+    @Test
+    fun `double close on one child leaves a sibling read's grant intact`() = runTest {
+        val folder = tempDirs.newDir()
+        createFile("$folder/a.txt")
+        createFile("$folder/b.txt")
+        val picker = IosFilePicker(viewControllerProvider = { null })
+        var active = 0
+        val sources = picker.walkFolderInternal(
+            NSURL.fileURLWithPath(folder),
+            startScope = {
+                active++
+                true
+            },
+            onScopeReleased = { active-- },
+        )
+        sources.forEach { assertEquals(1, it.openReadChannel().readAvailable(ByteArray(1), 0, 1)) }
+        assertEquals(2, active)
+        sources.first().close()
+        sources.first().close()
+        assertEquals(1, active)
+        sources.last().close()
+        assertEquals(0, active)
     }
 }

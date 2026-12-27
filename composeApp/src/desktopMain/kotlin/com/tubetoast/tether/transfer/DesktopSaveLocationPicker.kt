@@ -7,16 +7,17 @@ import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.info
 import ru.pocketbyte.kydra.log.warn
 import ru.pocketbyte.kydra.log.wrapper.withTag
+import java.io.File
 import java.io.IOException
 import javax.swing.JFileChooser
 
 private val log = KydraLog.withTag(default = "DesktopSaveLocationPicker")
 
 internal class DesktopSaveLocationPicker(
-    private val windowHolder: WindowHolder,
+    private val chooseFolder: suspend () -> File?,
 ) : SaveLocationPicker {
-    override suspend fun pick(): String? {
-        val folder = withContext(Dispatchers.Swing) {
+    constructor(windowHolder: WindowHolder) : this({
+        withContext(Dispatchers.Swing) {
             val chooser = JFileChooser().apply {
                 fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
                 isAcceptAllFileFilterUsed = false
@@ -27,7 +28,11 @@ internal class DesktopSaveLocationPicker(
                 JFileChooser.CANCEL_OPTION -> null
                 else -> throw IOException("Could not open the folder picker")
             }
-        } ?: return null
+        }
+    })
+
+    override suspend fun pick(): String? {
+        val folder = chooseFolder() ?: return null
         return withContext(Dispatchers.IO) {
             if (!folder.isDirectory || !folder.canWrite()) {
                 log.warn { "Selected save location is unavailable" }

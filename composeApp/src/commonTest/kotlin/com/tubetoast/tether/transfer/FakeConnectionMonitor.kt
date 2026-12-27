@@ -4,7 +4,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlin.time.Duration
 
 internal class FakeConnectionMonitor : ConnectionMonitor {
     override val drops = MutableSharedFlow<ConnectionDrop>(extraBufferCapacity = 16)
@@ -20,6 +19,6 @@ internal class FakeConnectionMonitor : ConnectionMonitor {
         reconnectResult.value = success
     }
 
-    override suspend fun awaitReconnect(timeout: Duration): Boolean =
-        reconnectResult.filterNotNull().first()
+    override suspend fun awaitReconnect(sentFiles: Int): Int? =
+        sentFiles.takeIf { reconnectResult.filterNotNull().first() }
 }

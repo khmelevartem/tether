@@ -3,6 +3,7 @@ package com.tubetoast.tether.network
 import com.tubetoast.tether.di.DefaultDesktopAppConfig
 import com.tubetoast.tether.di.DesktopAppContainer
 import com.tubetoast.tether.discovery.DiscoveredDevicesStore
+import com.tubetoast.tether.identity.DeviceIdentityStore
 import com.tubetoast.tether.preferences.TempDataStore
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PeerIdentity
@@ -13,7 +14,6 @@ import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.DefaultTransferActivityTracker
 import com.tubetoast.tether.transfer.FakeFileSource
 import com.tubetoast.tether.transfer.FileSource
-import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
 import com.tubetoast.tether.transfer.PartialOutcome
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
@@ -48,6 +48,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -76,6 +77,7 @@ class FileServerTest {
     private val cleanupPaths = mutableListOf<File>()
     private val cleanupTempStores = mutableListOf<TempDataStore>()
     private var startedServer: FileServer? = null
+    private lateinit var identity: DeviceIdentityStore
 
     @AfterTest
     fun teardown() {
@@ -100,6 +102,8 @@ class FileServerTest {
             .createTempDirectory("tether-fs-test-dl")
             .toFile()
             .also(cleanupPaths::add)
+        val keys = DeviceKeyPair(configDir)
+        identity = DeviceIdentityStore(keys.publicKey)
         val server = FileServer(
             configuredPort = 0,
             destinations = null,
@@ -108,7 +112,8 @@ class FileServerTest {
                 backend = JvmUploadStorageBackend(resolvedDownloads.absolutePath),
             ),
             trustedDeviceStore = DefaultTrustedDeviceStore(temp.dataStore),
-            deviceKeyPair = DeviceKeyPair(configDir),
+            deviceKeyPair = keys,
+            deviceIdentityStore = identity,
             tracker = tracker,
             registry = registry,
             discoveredDevicesStore = discovered,
@@ -293,13 +298,14 @@ class FileServerTest {
         val fingerprint = "ab".repeat(32)
         val receiver = registry.engineFor(PeerIdentity(fingerprint))
         val port = newServer(registry = registry).start()
-        val remote = Device("receiver", "127.0.0.1", port, "cd".repeat(32))
+        val remote = Device("receiver", "127.0.0.1", port, identity.fingerprint())
         val client = FileClient.default(fingerprint)
         try {
-            val sender = PeerFileSender(client, DiscoveredDevicesStore().also { it.upsert(remote) })
+            val store = DiscoveredDevicesStore().also { it.upsert(remote) }
+            val sender = PeerFileSender(remote.toPeerIdentity(), client, store)
             val batch = BatchSender(
-                sendOne = { source, progress -> sender.send(remote.toPeerIdentity(), source, progress) },
-                connectionMonitor = NoOpConnectionMonitor,
+                sendOne = sender::send,
+                connectionMonitor = sender,
             )
             HttpClient(CIO).use { http ->
                 runBlocking {
@@ -332,16 +338,16 @@ class FileServerTest {
         val receiver = registry.engineFor(PeerIdentity(fingerprint))
         val root = Files.createTempDirectory("cancel-upload").toFile().also(cleanupPaths::add)
         val port = newServer(downloadsDir = root, registry = registry).start()
-        val remote = Device("receiver", "127.0.0.1", port, "cd".repeat(32))
-        val peer = remote.toPeerIdentity()
+        val remote = Device("receiver", "127.0.0.1", port, identity.fingerprint())
         val client = FileClient.default(fingerprint)
         try {
-            val sender = PeerFileSender(client, DiscoveredDevicesStore().also { it.upsert(remote) })
+            val store = DiscoveredDevicesStore().also { it.upsert(remote) }
+            val sender = PeerFileSender(remote.toPeerIdentity(), client, store)
             val batch = BatchSender(
-                begin = { files, bytes -> sender.begin(peer, files, bytes) },
-                sendOne = { source, progress -> sender.send(peer, source, progress) },
-                end = { sent, cancelled -> sender.end(peer, sent, cancelled) },
-                connectionMonitor = NoOpConnectionMonitor,
+                beginTransfer = sender::beginTransfer,
+                sendOne = sender::send,
+                endTransfer = sender::endTransfer,
+                connectionMonitor = sender,
             )
             val channel = ByteChannel(autoFlush = true)
             val cut = object : FileSource by FakeFileSource("cut", 16L * 1024 * 1024) {
@@ -354,14 +360,12 @@ class FileServerTest {
                     val block = ByteArray(64 * 1024)
                     channel.writeFully(block)
                     receiver.state.first { it is PeerTransferState.ActiveInbound && it.currentFile == "cut" }
+                    assertEquals(1, client.committedCount(remote, reconnect = false))
                     receiver.onCancel()
                     receiver.onCancel()
-                    val producer = launch {
-                        repeat(255) { channel.writeFully(block) }
-                        channel.close()
-                    }
+                    // Keep the source open. A client waiting for EOF would miss the cancellation.
                     val outcome = assertIs<BatchOutcome.Cancelled>(result.await())
-                    producer.cancel()
+                    assertTrue(channel.isClosedForRead)
                     assertEquals(1, outcome.sent)
                     assertEquals(listOf("cut", "queued"), outcome.remaining)
                 }
@@ -373,6 +377,50 @@ class FileServerTest {
             assertEquals(PartialOutcome.ReceiverCancelled, received.partialReason)
         } finally {
             client.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `only a reconnect addressed to this receiver can retire its active upload`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val sender = "ab".repeat(32)
+        val receiver = registry.engineFor(PeerIdentity(sender))
+        val port = newServer(registry = registry).start()
+        try {
+            HttpClient(CIO) { install(ContentNegotiation) { json() } }.use { client ->
+                runBlocking {
+                    withTimeout(12.seconds) {
+                        suspend fun probe(target: String) = client.post(
+                            "http://localhost:$port/transfer-status?reconnect=true",
+                        ) {
+                            header(FINGERPRINT_HEADER, sender)
+                            header(RECEIVER_HEADER, target)
+                            header(UPLOAD_HEADER, 42L)
+                        }
+                        receiver.handleInbound(ReceiveEvent.Started(2))
+                        receiver.handleInbound(ReceiveEvent.FileCompleted("first", "/first", 1L))
+                        val upload = launch {
+                            receiver.receiveUpload(ReceiveEvent.Progress("second", 0L, 10L), attemptId = 42L) {
+                                awaitCancellation()
+                            }
+                        }
+                        receiver.state.first { it is PeerTransferState.ActiveInbound && it.currentFile == "second" }
+                        assertEquals(HttpStatusCode.NoContent, probe("cd".repeat(32)).status)
+                        assertEquals(1, receiver.receivedFileCount())
+                        assertTrue(upload.isActive)
+
+                        val response = probe(identity.fingerprint())
+                        assertEquals(HttpStatusCode.OK, response.status)
+                        assertEquals(identity.fingerprint(), response.headers[FINGERPRINT_HEADER])
+                        assertEquals(1, response.body<Map<String, Int>>()["received"])
+                        upload.join()
+                        assertTrue(upload.isCancelled)
+                    }
+                }
+            }
+        } finally {
             scope.cancel()
         }
     }
@@ -390,6 +438,10 @@ class FileServerTest {
                 val begin = "transfer-begin?totalFiles=1"
                 val end = "transfer-end?sentFiles=0&cancelled=true"
                 assertEquals(HttpStatusCode.OK, post(begin))
+                assertEquals(HttpStatusCode.NoContent, post("transfer-status"))
+                assertEquals(HttpStatusCode.BadRequest, post("transfer-status", null))
+                assertEquals(HttpStatusCode.BadRequest, post("transfer-status", "invalid"))
+                assertEquals(HttpStatusCode.BadRequest, post("transfer-status?reconnect=other"))
                 assertEquals(HttpStatusCode.OK, post(end))
                 assertEquals(HttpStatusCode.BadRequest, post(begin, null))
                 assertEquals(HttpStatusCode.BadRequest, post(end, "invalid"))

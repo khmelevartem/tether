@@ -14,7 +14,6 @@ import com.tubetoast.tether.preferences.DefaultFileTransferPreferences
 import com.tubetoast.tether.preferences.FileTransferPreferences
 import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.transfer.DesktopReceivedFiles
-import com.tubetoast.tether.transfer.DesktopSaveLocationPicker
 import com.tubetoast.tether.transfer.FilePicker
 import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.SaveLocationPicker
@@ -58,8 +57,9 @@ open class DesktopAppContainer internal constructor(
         return FileUploadStorage(root, backend)
     }
 
-    override val saveLocationPicker: SaveLocationPicker by lazy { DesktopSaveLocationPicker(windowHolder) }
+    override val saveLocationPicker: SaveLocationPicker by lazy { platform.saveLocationPicker(windowHolder) }
     open val windowHolder: WindowHolder = WindowHolder()
+    internal open val receiptTray by lazy { platform.receiptTray(windowHolder) }
     override val receivedFiles: ReceivedFiles by lazy { DesktopReceivedFiles(platform.fileManagerName) }
     open override val filePicker: FilePicker = platform.guiFilePicker(windowHolder)
 }

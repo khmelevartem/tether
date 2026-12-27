@@ -19,21 +19,34 @@ import kotlin.test.assertTrue
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = TetherApp::class)
 class AndroidReceiptNotificationsTest {
-    private val app = RuntimeEnvironment.getApplication()
+    private val app = RuntimeEnvironment.getApplication() as TetherApp
     private val manager = app.getSystemService(NotificationManager::class.java)!!
-    private val notifications = AndroidReceiptNotifications(app)
+    private val post = app.container.postReceipt
     private val receipt = ReceiptNotification(
         id = "first",
         body = "Received 1 file from Alice",
         target = OpenTarget.File("content://media/external/downloads/1"),
-        files = listOf(PerFileStatus.Done("a", 1)),
+        files = listOf(PerFileStatus.Done("docs/report.pdf", 1)),
     )
 
     @Test
     fun `denied notifications leave no system receipt`() {
         shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        notifications.post(receipt)
+        post(receipt)
         assertTrue(manager.activeNotifications.isEmpty())
+    }
+
+    @Test
+    fun `a single saved file shows its filename alongside a partial receipt`() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val partial = receipt.copy(body = "Received 1 file from Alice — sender cancelled.")
+        post(partial)
+        val extras = manager.activeNotifications
+            .single()
+            .notification.extras
+        assertEquals("report.pdf", extras.getString(Notification.EXTRA_TITLE))
+        assertEquals(partial.body, extras.getString(Notification.EXTRA_TEXT))
+        assertEquals(partial.body, extras.getString(Notification.EXTRA_BIG_TEXT))
     }
 
     @Test
@@ -45,13 +58,13 @@ class AndroidReceiptNotificationsTest {
             target = OpenTarget.Folder("content://documents/tree/root"),
             files = List(5000) { PerFileStatus.Done("b$it", 1) },
         )
-        notifications.post(receipt)
-        notifications.post(second)
+        post(receipt)
+        post(second)
         val active = manager.activeNotifications.associateBy { it.tag }
         assertEquals(2, active.size)
-        for (original in listOf(receipt, second)) {
+        for ((original, title) in listOf(receipt to "report.pdf", second to "Tether")) {
             val notification = active.getValue(original.id).notification
-            assertEquals("Tether", notification.extras.getString(Notification.EXTRA_TITLE))
+            assertEquals(title, notification.extras.getString(Notification.EXTRA_TITLE))
             assertEquals(original.body, notification.extras.getString(Notification.EXTRA_TEXT))
             assertTrue(notification.contentIntent.isImmutable)
             val intent = shadowOf(notification.contentIntent).savedIntent

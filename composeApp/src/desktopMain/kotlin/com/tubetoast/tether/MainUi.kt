@@ -21,8 +21,6 @@ import com.tubetoast.tether.logging.initTetherLogging
 import com.tubetoast.tether.logging.isDebugEnabled
 import com.tubetoast.tether.presentation.RootComponent
 import com.tubetoast.tether.presentation.RootScreen
-import com.tubetoast.tether.transfer.DesktopReceiptTray
-import com.tubetoast.tether.transfer.displayReceipt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.swing.Swing
@@ -56,7 +54,7 @@ fun main() = runBlocking {
         lifecycle.resume()
     }
 
-    val tray = DesktopReceiptTray(container.windowHolder::displayReceipt)
+    val tray = container.receiptTray
     application {
         ObservedSystemTheme {
             Window(

@@ -17,18 +17,22 @@ import com.tubetoast.tether.preferences.FileTransferPreferences
 import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.transfer.AndroidFilePicker
 import com.tubetoast.tether.transfer.AndroidPickerCoordinator
+import com.tubetoast.tether.transfer.AndroidReceiptNotifications
 import com.tubetoast.tether.transfer.AndroidReceivedFiles
 import com.tubetoast.tether.transfer.AndroidSaveLocationPicker
 import com.tubetoast.tether.transfer.DefaultTransferActivityTracker
 import com.tubetoast.tether.transfer.FilePicker
+import com.tubetoast.tether.transfer.ReceiptNotification
 import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.TransferActivityTracker
+import kotlinx.coroutines.sync.Mutex
 import okio.Path.Companion.toOkioPath
 
-class AndroidAppContainer(
+open class AndroidAppContainer(
     config: AndroidAppConfig,
 ) : JvmAppContainer(config) {
     val application = config.application
+    internal val foregroundBackendLock = Mutex()
     private val lockHolder = AndroidTransferLockHolder(application)
     override val transferActivityTracker: TransferActivityTracker by lazy {
         DefaultTransferActivityTracker(
@@ -58,7 +62,7 @@ class AndroidAppContainer(
     }
     override val fileTransferPreferences: FileTransferPreferences = DefaultFileTransferPreferences(
         dataStore = dataStore,
-        defaultSaveLocation = "Downloads/Tether/",
+        defaultSaveLocation = AndroidMediaStoreUploadStorage.defaultSaveLocation,
         saveLocationWritable = true,
     )
     override val ownDeviceType: DeviceType = DeviceType.Android
@@ -85,6 +89,7 @@ class AndroidAppContainer(
         appContext = application,
     )
 
+    internal open val postReceipt: (ReceiptNotification) -> Unit = AndroidReceiptNotifications(application)::post
     override val receivedFiles: ReceivedFiles by lazy { AndroidReceivedFiles(application) }
     override val filePicker: FilePicker = androidFilePicker
 }

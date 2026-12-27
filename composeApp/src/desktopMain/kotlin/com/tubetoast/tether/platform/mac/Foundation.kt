@@ -67,10 +67,14 @@ internal object Foundation {
         return Native.toString(buffer)
     }
 
-    private fun allocateObjcClassPair(superCls: ID?, name: String?): ID? =
+    fun allocateObjcClassPair(superCls: ID?, name: String?): ID? =
         myFoundationLibrary.objc_allocateClassPair(superCls, name, 0)
 
-    private fun registerObjcClassPair(cls: ID?) = myFoundationLibrary.objc_registerClassPair(cls)
+    fun registerObjcClassPair(cls: ID?) = myFoundationLibrary.objc_registerClassPair(cls)
+
+    fun replaceMethod(cls: ID, selector: Pointer?, callback: Callback, types: String) {
+        myFoundationLibrary.class_replaceMethod(cls, selector, callback, types)
+    }
 
     private fun addMethod(cls: ID?, selectorName: Pointer?, impl: Callback?, types: String?): Boolean =
         myFoundationLibrary.class_addMethod(cls, selectorName, impl, types)

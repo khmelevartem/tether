@@ -27,11 +27,48 @@ class BatchSenderTest {
         names.map { FakeFileSource(it, 100L) }
 
     @Test
+    fun `a reachable status endpoint cannot keep a permanently broken upload retrying forever`() = runTest {
+        val attempts = mutableListOf<String>()
+        val sender = BatchSender(
+            sendOne = { source, _ ->
+                attempts.add(source.name)
+                check(attempts.size <= 4)
+                if (source.name == "broken") throw UploadInterruptedException("connection reset")
+            },
+            connectionMonitor = FakeConnectionMonitor().apply { reconnect(true) },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val result = sender.run(sources("saved", "broken", "queued")) {}
+        assertEquals(BatchOutcome.Failed(TransferErrorReason.NetworkLost, 1), result)
+        assertEquals(listOf("saved", "broken", "broken", "broken"), attempts)
+    }
+
+    @Test
+    fun `an interrupted upload times out without advancing the queue or sending an end`() = runTest {
+        val sender = BatchSender(
+            sendOne = { source, _ ->
+                check(source.name == "first")
+                throw UploadInterruptedException("socket closed")
+            },
+            endTransfer = { _, _ -> error("no end on a lost connection") },
+            connectionMonitor = FakeConnectionMonitor(),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val countdown = mutableListOf<Int>()
+        val outcome = sender.run(sources("first", "second")) {
+            if (it is BatchProgress.Reconnecting) countdown += it.remainingSeconds
+        }
+        assertEquals((15 downTo 1).toList(), countdown)
+        assertEquals(15000L, testScheduler.currentTime)
+        assertEquals(BatchOutcome.Failed(TransferErrorReason.NetworkLost, 0), outcome)
+    }
+
+    @Test
     fun `begin failure fails every row without uploading files or ending an unopened transfer`() = runTest {
         val sender = BatchSender(
             sendOne = { _, _ -> error("no upload before begin") },
-            begin = { _, _ -> false },
-            end = { _, _ -> error("no transfer to end") },
+            beginTransfer = { _, _ -> false },
+            endTransfer = { _, _ -> error("no transfer to end") },
             connectionMonitor = FakeConnectionMonitor(),
             dispatcher = StandardTestDispatcher(testScheduler),
         )
@@ -47,12 +84,12 @@ class BatchSenderTest {
         val ends = mutableListOf<Pair<Int, Boolean>>()
         val sender = BatchSender(
             sendOne = { source, _ -> if (source.name == "b") awaitCancellation() },
-            begin = { files, bytes ->
+            beginTransfer = { files, bytes ->
                 assertEquals(2, files)
                 assertNull(bytes)
                 true
             },
-            end = { sent, cancelled ->
+            endTransfer = { sent, cancelled ->
                 delay(1)
                 ends += sent to cancelled
             },
@@ -67,6 +104,25 @@ class BatchSenderTest {
     }
 
     @Test
+    fun `a failed end cannot override receiver cancellation`() = runTest {
+        var ends = 0
+        val sender = BatchSender(
+            sendOne = { source, _ -> if (source.name == "second") throw ReceiverCancelledException() },
+            endTransfer = { sent, cancelled ->
+                ends++
+                assertEquals(1, sent)
+                assertFalse(cancelled)
+                throw PeerUnreachableException()
+            },
+            connectionMonitor = FakeConnectionMonitor(),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val result = sender.run(sources("first", "second", "third")) {}
+        assertEquals(BatchOutcome.Cancelled(1, listOf("second", "third")), result)
+        assertEquals(1, ends)
+    }
+
+    @Test
     fun `broken upload pipe stops the queue and reads cancellation from the end response`() = runTest {
         val sent = mutableListOf<String>()
         val sender = BatchSender(
@@ -74,12 +130,12 @@ class BatchSenderTest {
                 sent.add(source.name)
                 throw UploadInterruptedException("broken pipe")
             },
-            end = { count, cancelled ->
+            endTransfer = { count, cancelled ->
                 assertEquals(0, count)
                 assertFalse(cancelled)
                 throw ReceiverCancelledException()
             },
-            connectionMonitor = FakeConnectionMonitor(),
+            connectionMonitor = NoOpConnectionMonitor,
             dispatcher = StandardTestDispatcher(testScheduler),
         )
         val result = sender.run(sources("a", "b")) {}
@@ -236,7 +292,7 @@ class BatchSenderTest {
         val monitor = FakeConnectionMonitor()
         var sendCallCount = 0
         val sender = BatchSender(
-            end = { _, _ -> error("a lost connection cannot close a transfer") },
+            endTransfer = { _, _ -> error("a lost connection cannot close a transfer") },
             sendOne = { src, onProgress ->
                 sendCallCount++
                 if (sendCallCount == 2) pauseChannel.receive()

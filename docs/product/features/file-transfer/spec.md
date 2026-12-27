@@ -54,8 +54,9 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 
 | Trigger | User-visible message | Retry available |
 |---|---|---|
-| Wi-Fi / network lost mid-transfer | "Connection lost. Try again when you're back on Wi-Fi." | Yes |
-| Peer becomes unreachable mid-transfer (drops from mDNS, connection refused) | "<peer> is no longer reachable. Try again." | Yes — semantically the same as connection-lost |
+| Wi-Fi drops or the peer disappears mid-transfer | Both devices show a [reconnect countdown](ux-brief.md#flow-8--connection-lost-mid-transfer). On reconnect, the sender skips saved files and restarts the unfinished file from the beginning. | Automatic, up to twice per file |
+| The countdown expires or both automatic restarts fail | "Connection lost. Try again when you're back on Wi-Fi." | Sender only, once the peer is reachable |
+| The sender cannot reach the peer to start a transfer | "<peer> is no longer reachable. Try again." | Sender only, once the peer is reachable |
 | Single file unreadable on sender (I/O error, permission revoked) | "Couldn't read <filename>." | Yes — user can re-pick |
 | Receiver write fails (disk full, storage error) | "Couldn't save on <peer>. Free up space and try again." | Yes — user can free space on receiver, then retry |
 | Cancelled by either side | "Cancelled" — neutral, not styled as error | — |
@@ -80,7 +81,7 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 
 - **Send UI entry points:** in-app system photo picker for visual media and the system file / folder picker for everything else. OS share sheet — mandatory equivalent entry point.
 - **Receive-side background.** Receive runs inside a foreground service ([permissions strategy](../system/permissions/spec.md), [android-fgs.md](../../../knowledge/android-fgs.md)). On Android 15+ the OS enforces a cumulative ~6h/day cap on the foreground-service category Tether uses; this is an OS limit, not a Tether limit. Long-running receivers may need to be restarted by the user from the persistent notification.
-- **Default save location:** `Downloads/Tether/`, visible in the system Files app and the system Downloads UI without extra permissions.
+- **Default save location.** The Tether folder in the system Downloads collection is visible in Files and Downloads without extra permissions.
 - **Open received files.** Use the system viewer for a file and the file manager for a folder. Show the user the folder name when the storage provider cannot open it.
 - **Permissions** (media permissions on modern Android) — owned by [permissions strategy](../system/permissions/spec.md).
 
@@ -107,7 +108,7 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 
 ## Not in this feature
 
-- **Resume after interrupted transfer.** Post-MVP, see [roadmap.md](../../roadmap.md).
+- **Resuming a file from the last byte received.** Post-MVP, see [roadmap.md](../../roadmap.md).
 - **iOS background sending or receiving.** Architecturally constrained by iOS; see [ios-background-networking.md](../../../knowledge/ios-background-networking.md). A sender-only URLSession-background path remains a conditional Post-MVP option.
 - **Pairing SAS dialog.** Owned by [pairing](../pairing/spec.md). File-transfer surface only appears after SAS confirmation.
 - **Permission prompts** (media permissions on Android, Local Network on iOS, etc.). Owned by [permissions strategy](../system/permissions/spec.md).

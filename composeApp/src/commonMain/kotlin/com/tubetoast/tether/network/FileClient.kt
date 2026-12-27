@@ -3,7 +3,10 @@ package com.tubetoast.tether.network
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PeerAnnouncement
 import com.tubetoast.tether.protocol.SendResult
+import com.tubetoast.tether.transfer.PeerUnreachableException
 import com.tubetoast.tether.transfer.ReceiverCancelledException
+import com.tubetoast.tether.transfer.UnreadableSourceException
+import com.tubetoast.tether.transfer.UploadInterruptedException
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
@@ -105,6 +108,39 @@ open class FileClient(
             parameter("cancelled", cancelled)
         }
 
+    internal suspend fun committedCount(device: Device, reconnect: Boolean, attemptId: Long? = null): Int? = try {
+        val response = client.post("${device.baseUrl()}/transfer-status") {
+            timeout { requestTimeoutMillis = healthTimeout.inWholeMilliseconds }
+            header(FINGERPRINT_HEADER, requireNotNull(senderFingerprint))
+            attemptId?.let { header(UPLOAD_HEADER, it) }
+            if (reconnect) {
+                parameter("reconnect", true)
+                header(RECEIVER_HEADER, requireNotNull(device.fingerprint))
+            }
+        }
+        log.debug { "transfer-status ${response.status} → ${device.host}:${device.port}" }
+        if (reconnect && response.headers[FINGERPRINT_HEADER] != device.fingerprint) {
+            log.warn { "reconnect identity mismatch → ${device.host}:${device.port}" }
+            null
+        } else {
+            when (response.status) {
+                HttpStatusCode.OK -> response.body<Map<String, Int>>().getValue("received").also { require(it >= 0) }
+                HttpStatusCode.NoContent -> null
+                HttpStatusCode.Conflict -> throw ReceiverCancelledException()
+                HttpStatusCode.RequestTimeout -> throw UploadInterruptedException("Transfer expired")
+                else -> error("Unexpected transfer status ${response.status}")
+            }
+        }
+    } catch (e: ReceiverCancelledException) {
+        throw e
+    } catch (e: UploadInterruptedException) {
+        throw e
+    } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
+        log.warn { "transfer-status failed → ${device.host}:${device.port} — ${e.message}" }
+        if (reconnect) null else throw PeerUnreachableException(e)
+    }
+
     private suspend fun sendFrame(
         device: Device,
         path: String,
@@ -139,14 +175,26 @@ open class FileClient(
         channel: ByteReadChannel,
         fileName: String,
         totalBytes: Long? = null,
+        attemptId: Long? = null,
         onProgress: ((bytesTransferred: Long, totalBytes: Long?) -> Unit)? = null,
     ): SendResult {
         log.info { "sending '$fileName'${totalBytes?.let { " ($it bytes)" } ?: ""} → ${device.host}:${device.port}" }
         return try {
-            sendInternal(device, channel, fileName, totalBytes, onProgress)
+            sendInternal(device, channel, fileName, totalBytes, attemptId, onProgress)
+        } catch (_: ReceiverCancelledException) {
+            log.info { "receiver cancelled '$fileName' → ${device.host}:${device.port}" }
+            SendResult.ReceiverCancelled
+        } catch (e: UnreadableSourceException) {
+            log.warn { "could not read '$fileName' — ${e.message}" }
+            SendResult.Failure(e.message ?: "unreadable source", SendResult.Failure.Kind.Unreadable)
         } catch (e: Throwable) {
             currentCoroutineContext().ensureActive()
-            SendResult.Failure(e.message ?: e::class.simpleName ?: "unknown error", interrupted = true)
+            SendResult.Failure(
+                e.message ?: e::class.simpleName ?: "unknown error",
+                kind = SendResult.Failure.Kind.Interrupted,
+            )
+        } finally {
+            channel.cancel(null)
         }
     }
 
@@ -159,6 +207,7 @@ open class FileClient(
         channel: ByteReadChannel,
         fileName: String,
         totalBytes: Long?,
+        attemptId: Long?,
         onProgress: ((Long, Long?) -> Unit)?,
     ): SendResult = coroutineScope {
         val bytesSent = MutableStateFlow(0L)
@@ -166,9 +215,18 @@ open class FileClient(
         val watchdog = launch {
             var lastBytesSent = 0L
             var stallTicks = 0
+            var tracked = senderFingerprint != null
             val timeoutTicks = noProgressTimeout.inWholeSeconds.coerceAtLeast(1)
             while (true) {
                 delay(1.seconds)
+                // CIO may keep streaming the body before reading an early HTTP rejection.
+                if (tracked) {
+                    try {
+                        tracked = committedCount(device, reconnect = false, attemptId = attemptId) != null
+                    } catch (_: PeerUnreachableException) {
+                        if (bytesSent.value == lastBytesSent) throw UploadInterruptedException("Receiver unreachable")
+                    }
+                }
                 val currentBytesSent = bytesSent.value
                 if (currentBytesSent != lastBytesSent) {
                     lastBytesSent = currentBytesSent
@@ -182,18 +240,17 @@ open class FileClient(
             }
         }
         val copyJob = launch {
-            try {
-                copyWithProgress(channel, pipe, totalBytes) { sent, total ->
-                    bytesSent.value = sent
-                    onProgress?.invoke(sent, total)
-                }
-            } finally {
-                watchdog.cancel()
+            copyWithProgress(channel, pipe, fileName, totalBytes) { sent, total ->
+                bytesSent.value = sent
+                onProgress?.invoke(sent, total)
             }
         }
-        val result = doSend(device, pipe, fileName, totalBytes)
-        copyJob.cancel()
-        result
+        try {
+            doSend(device, pipe, fileName, totalBytes, attemptId)
+        } finally {
+            copyJob.cancel()
+            watchdog.cancel()
+        }
     }
 
     private suspend fun doSend(
@@ -201,9 +258,11 @@ open class FileClient(
         channel: ByteReadChannel,
         fileName: String,
         totalBytes: Long?,
+        attemptId: Long?,
     ): SendResult = try {
         val response = client.post("${device.baseUrl()}/upload") {
             senderFingerprint?.let { header(FINGERPRINT_HEADER, it) }
+            attemptId?.let { header(UPLOAD_HEADER, it) }
             url.encodedParameters.append("name", fileName.encodeURLQueryComponent(encodeFull = true))
             setBody(channel.asOctetStreamContent(totalBytes))
         }
@@ -217,14 +276,19 @@ open class FileClient(
             val body = response.body<Map<String, String>>()
             SendResult.Failure(
                 body["error"] ?: response.status.description,
-                interrupted = response.status == HttpStatusCode.RequestTimeout,
+                if (response.status == HttpStatusCode.RequestTimeout) {
+                    SendResult.Failure.Kind.Interrupted
+                } else {
+                    SendResult.Failure.Kind.Rejected
+                },
             )
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
         log.error { e withMessage "doSend failed for '$fileName' → ${device.host}:${device.port}" }
-        SendResult.Failure(e.message ?: "unknown error", interrupted = true)
+        SendResult.Failure(e.message ?: "unknown error", kind = SendResult.Failure.Kind.Interrupted)
     }
 }
 
@@ -246,6 +310,7 @@ private const val COPY_BUFFER_SIZE = 8 * 1024
 private suspend fun copyWithProgress(
     source: ByteReadChannel,
     destination: ByteChannel,
+    fileName: String,
     totalBytes: Long?,
     onProgress: (Long, Long?) -> Unit,
 ) {
@@ -254,19 +319,23 @@ private suspend fun copyWithProgress(
     var cause: Throwable? = null
     try {
         while (!source.isClosedForRead) {
-            val bytesRead = source.readAvailable(buffer)
+            val bytesRead = try {
+                source.readAvailable(buffer)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                throw UnreadableSourceException(fileName, e)
+            }
             if (bytesRead > 0) {
                 destination.writeFully(buffer, 0, bytesRead)
                 transferred += bytesRead
                 onProgress(transferred, totalBytes)
             }
         }
-        cause = source.closedCause
-    } catch (e: CancellationException) {
-        cause = e
-        throw e
+        source.closedCause?.let { throw UnreadableSourceException(fileName, it) }
+        if (totalBytes != null && transferred < totalBytes) throw UnreadableSourceException(fileName)
     } catch (e: Throwable) {
         cause = e
+        if (e is CancellationException || e is UnreadableSourceException) throw e
     } finally {
         if (cause != null) destination.cancel(cause) else destination.close()
     }

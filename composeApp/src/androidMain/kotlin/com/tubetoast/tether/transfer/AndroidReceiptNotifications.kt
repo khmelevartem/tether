@@ -51,10 +51,14 @@ internal class AndroidReceiptNotifications(
                 .setIdentifier(receipt.id)
                 .putExtra(EXTRA_RECEIPT, payload)
             val tap = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+            val filename = receipt.files
+                .singleOrNull()
+                ?.name
+                ?.substringAfterLast('/')
             val notification = NotificationCompat
                 .Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle(context.getString(R.string.app_name))
+                .setContentTitle(filename ?: context.getString(R.string.app_name))
                 .setContentText(receipt.body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(receipt.body))
                 .setAutoCancel(true)

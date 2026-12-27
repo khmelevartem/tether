@@ -41,8 +41,6 @@ import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.info
 import ru.pocketbyte.kydra.log.warn
 import ru.pocketbyte.kydra.log.wrapper.withTag
-import kotlin.concurrent.atomics.AtomicInt
-import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 private val log = KydraLog.withTag(default = "IosFilePicker")
 
@@ -149,23 +147,26 @@ internal class IosFilePicker(
         return vc
     }
 
-    @OptIn(ExperimentalAtomicApi::class)
     internal fun walkFolderInternal(
         folderUrl: NSURL,
+        startScope: (NSURL) -> Boolean = { it.startAccessingSecurityScopedResource() },
         onScopeReleased: () -> Unit = { folderUrl.stopAccessingSecurityScopedResource() },
     ): List<FileSource> {
-        // Start the security scope on the picker-vended folder URL before enumeration.
-        // On a real device the file-provider grants access while the scope is held; closing
-        // it early (or never starting it) causes enumeratorAtURL to return nothing silently.
-        folderUrl.startAccessingSecurityScopedResource()
+        fun acquireScope(): () -> Unit = if (startScope(folderUrl)) onScopeReleased else ({})
+        val release = acquireScope()
+        return try {
+            enumerateFolder(folderUrl).map { OnCloseFileSource(it, ::acquireScope) }
+        } finally {
+            release()
+        }
+    }
+
+    private fun enumerateFolder(folderUrl: NSURL): List<FileSource> {
         val folderName = folderUrl.lastPathComponent ?: "folder"
         // realpath resolves symlinks so itemUrl.path and folderPath share the same root on iOS
         // simulator and macOS, where NSTemporaryDirectory() may return /var while the enumerator
         // resolves item paths via /private/var. Real-device behavior is unverified.
-        val rawPath = folderUrl.path ?: run {
-            folderUrl.stopAccessingSecurityScopedResource()
-            return emptyList()
-        }
+        val rawPath = folderUrl.path ?: return emptyList()
         val resolvedFolderPath = realpathOf(rawPath) ?: rawPath
         val resolvedFolderUrl = NSURL.fileURLWithPath(resolvedFolderPath)
         val fm = NSFileManager.defaultManager
@@ -178,10 +179,7 @@ internal class IosFilePicker(
                 log.warn { "folder walk error at ${url?.path}: ${error?.localizedDescription}" }
                 true
             },
-        ) ?: run {
-            folderUrl.stopAccessingSecurityScopedResource()
-            return emptyList()
-        }
+        ) ?: return emptyList()
 
         val result = mutableListOf<IosFileSource>()
         while (true) {
@@ -206,8 +204,7 @@ internal class IosFilePicker(
             val folderPath = resolvedFolderUrl.path ?: continue
             val relativeSuffix = itemPath.removePrefix(folderPath).trimStart('/')
             val relativePath = "$folderName/$relativeSuffix"
-            // Child items are NOT independently security-scoped — the folder scope covers them.
-            // securityScoped=false prevents double start/stop on individual child URLs.
+            // Only the original picker URL carries the folder grant.
             val source = IosFileSource(
                 url = itemUrl,
                 relativePath = relativePath,
@@ -219,20 +216,7 @@ internal class IosFilePicker(
             result += source
         }
 
-        if (result.isEmpty()) {
-            folderUrl.stopAccessingSecurityScopedResource()
-            return emptyList()
-        }
-
-        // Ref-count the folder scope: release exactly once when the last child is closed.
-        val remaining = AtomicInt(result.size)
-        return result.map { child ->
-            OnCloseFileSource(child, onLastClose = {
-                if (remaining.addAndFetch(-1) == 0) {
-                    onScopeReleased()
-                }
-            })
-        }
+        return result
     }
 }
 

@@ -1,25 +1,28 @@
 package com.tubetoast.tether.transfer
 
 import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class OnCloseFileSourceTest {
     @Test
-    fun onLastClose_firesExactlyOnce_normalPath() {
+    fun `each open releases its grant exactly once`() = runTest {
         var callCount = 0
-        val source = OnCloseFileSource(NoOpFileSource()) { callCount++ }
-
+        val source = OnCloseFileSource(NoOpFileSource()) { { callCount++ } }
         source.close()
-        source.close()
-        source.close()
-
-        assertEquals(1, callCount)
+        assertEquals(0, callCount)
+        repeat(2) { attempt ->
+            source.openReadChannel()
+            source.close()
+            source.close()
+            assertEquals(attempt + 1, callCount)
+        }
     }
 
     @Test
-    fun onLastClose_firesExactlyOnce_whenInnerThrows() {
+    fun `an inner close failure still releases the grant once`() = runTest {
         var callCount = 0
         val throwing = object : FileSource {
             override val name = "f"
@@ -31,12 +34,12 @@ class OnCloseFileSourceTest {
 
             override fun close() = throw RuntimeException("inner close failed")
         }
-        val source = OnCloseFileSource(throwing) { callCount++ }
+        val source = OnCloseFileSource(throwing) { { callCount++ } }
+        source.openReadChannel()
 
         assertFailsWith<RuntimeException> { source.close() }
         assertEquals(1, callCount)
 
-        // Second close is a no-op — inner and onLastClose are not called again.
         source.close()
         assertEquals(1, callCount)
     }

@@ -24,7 +24,7 @@ Requires JDK 21 (Temurin).
 
 ### Desktop CLI (debug runner)
 
-Starts `FileServer` + mDNS discovery, reads commands from stdin (`list`, `send <peer> <path>`, `quit`).
+Starts `FileServer` and mDNS discovery. Use `list` to see peers, `send <peer> <path>` to send a file and `quit` to exit. To stop an incoming transfer, type `cancel`. When several peers are sending, choose one with `cancel "My Phone"`. Files already saved stay on disk.
 
 ```bash
 # first time — build the uber JAR and install the wrapper to ~/.local/bin

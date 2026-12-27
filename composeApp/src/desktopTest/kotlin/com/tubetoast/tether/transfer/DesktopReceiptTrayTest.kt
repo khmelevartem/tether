@@ -1,5 +1,9 @@
 package com.tubetoast.tether.transfer
 
+import com.tubetoast.tether.di.DesktopPlatform
+import com.tubetoast.tether.di.desktopPlatform
+import com.tubetoast.tether.platform.mac.Foundation
+import com.tubetoast.tether.platform.mac.Foundation.invoke
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -7,13 +11,56 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Assume.assumeTrue
 import java.awt.AWTException
+import java.awt.EventQueue
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DesktopReceiptTrayTest {
+    @Test
+    fun `Mac notification center activation opens its original receipt once and releases the delegate`() {
+        assumeTrue(desktopPlatform == DesktopPlatform.MacOs)
+        val pool = Foundation.NSAutoreleasePool()
+        try {
+            val center = invoke("NSUserNotificationCenter", "defaultUserNotificationCenter")
+            assertTrue(!Foundation.isNil(center))
+            assertTrue(Foundation.isNil(invoke(center, "delegate")))
+            repeat(2) { round ->
+                val opened = mutableListOf<String>()
+                val clicks = mutableListOf<() -> Unit>()
+                val notifications = MacReceiptNotifications()
+
+                fun receipt(name: String) = notifications.display("Same body", { opened.add(name) }) { source, note ->
+                    clicks.add {
+                        invoke(
+                            invoke(source, "delegate"),
+                            "userNotificationCenter:didActivateNotification:",
+                            source,
+                            note,
+                        )
+                    }
+                    AutoCloseable { }
+                }
+                receipt("first-$round").use {
+                    receipt("second-$round").use {
+                        EventQueue.invokeAndWait {
+                            clicks.first()()
+                            clicks.first()()
+                        }
+                        EventQueue.invokeAndWait { }
+                        assertEquals(listOf("first-$round"), opened)
+                    }
+                }
+                assertTrue(Foundation.isNil(invoke(center, "delegate")))
+            }
+        } finally {
+            pool.drain()
+        }
+    }
+
     @Test
     fun `a tap opens its own receipt once and the other icon expires`() = runTest {
         val actions = mutableMapOf<String, () -> Unit>()

@@ -7,6 +7,6 @@ data object ConnectionDrop
 interface ConnectionMonitor {
     val drops: Flow<ConnectionDrop>
 
-    /** Returns true if reconnected within `timeout`, false if timed out. */
-    suspend fun awaitReconnect(timeout: kotlin.time.Duration = ReconnectionTimeout.DEFAULT): Boolean
+    /** Receiver's committed count, or null when the transfer cannot be resumed. */
+    suspend fun awaitReconnect(sentFiles: Int): Int?
 }

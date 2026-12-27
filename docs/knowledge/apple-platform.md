@@ -137,7 +137,7 @@ CFRelease(dict)
 
 **Root cause:** the system file provider grants access to the folder only while a security scope is held via `startAccessingSecurityScopedResource()`. Once the picker dismisses, access is revoked unless the scope is explicitly started. Failing to call `start` before enumerating yields an empty result with no error.
 
-**Fix:** call `startAccessingSecurityScopedResource()` on the **original picker-vended folder URL** (not the realpath-derived one) before enumeration, and balance it with a matching `stopAccessingSecurityScopedResource()` call after all child sources derived from the enumeration are closed. Child item URLs produced by the enumerator are covered by the folder's scope — they must NOT each call start/stop independently.
+**Fix:** acquire the security scope on the **original picker-vended folder URL** for enumeration and release it as soon as the walk ends. Reacquire that same scope for each child read, including retries, and release it when the read closes. A queued file may never open, so holding the enumeration grant until all children close can leak access.
 
 **Same quirk for `resourceValuesForKeys` on a picked file URL.** Reading any resource value (e.g. `NSURLFileSizeKey`) on a security-scoped *file* URL from `UIDocumentPickerViewController` also returns `null` on a real device unless the scope is held. On the simulator it returns the value without a scope, so the gap is invisible there. Wrap the read in a `start`/`stop` pair. If skipped, the file's `sizeBytes` is `null` and the transfer shows an indeterminate bar instead of byte progress.
 

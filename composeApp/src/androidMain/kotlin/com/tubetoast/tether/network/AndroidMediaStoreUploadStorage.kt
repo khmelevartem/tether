@@ -7,8 +7,6 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import io.ktor.utils.io.ByteReadChannel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.error
 import ru.pocketbyte.kydra.log.info
@@ -20,12 +18,16 @@ internal class AndroidMediaStoreUploadStorage(
     private val contentResolver: ContentResolver,
     private val openOutput: (Uri) -> java.io.OutputStream? = contentResolver::openOutputStream,
 ) : UploadStorage {
+    companion object {
+        val defaultSaveLocation = "${Environment.DIRECTORY_DOWNLOADS}/Tether"
+    }
+
     override fun ensureRoot() = Unit
 
     override fun resolveDestination(relativePath: String): UploadHandle {
         val leaf = relativePath.substringAfterLast('/', relativePath)
         val subDir = relativePath.substringBeforeLast('/', "")
-        val mediaRelativePath = "${Environment.DIRECTORY_DOWNLOADS}/Tether${if (subDir.isEmpty()) "" else "/$subDir"}"
+        val mediaRelativePath = if (subDir.isEmpty()) defaultSaveLocation else "$defaultSaveLocation/$subDir"
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, leaf)
             put(MediaStore.Downloads.RELATIVE_PATH, mediaRelativePath)
@@ -45,7 +47,7 @@ internal class AndroidMediaStoreUploadStorage(
     }
 
     override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long =
-        writeContentUri(body, handle, onProgress, openOutput)
+        handle.writeContentUri(body, onProgress, openOutput)
 
     override fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit) {
         val uri = Uri.parse(handle.destination)
@@ -58,17 +60,5 @@ internal class AndroidMediaStoreUploadStorage(
         val uri = Uri.parse(handle.destination)
         contentResolver.delete(uri, null, null)
         log.error { "aborted upload, deleted MediaStore row $uri" }
-    }
-}
-
-internal suspend fun writeContentUri(
-    body: ByteReadChannel,
-    handle: UploadHandle,
-    onProgress: OnWrite,
-    openOutput: (Uri) -> java.io.OutputStream?,
-): Long = withContext(Dispatchers.IO) {
-    val stream = openOutput(Uri.parse(handle.destination)) ?: error("Cannot open upload destination")
-    stream.use { output ->
-        streamUploadBody(body, onProgress) { buffer, length -> output.write(buffer, 0, length) }
     }
 }

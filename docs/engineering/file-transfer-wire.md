@@ -14,11 +14,21 @@ Each Tether request in a transfer carries the sender’s `X-Tether-Fingerprint` 
 2. `POST /upload?name=…` streams one file per request. A standalone upload without the header saves a file without attributing it to a transfer.
 3. `POST /transfer-end?sentFiles=N&cancelled=false` closes the transfer with the number of acknowledged uploads, including zero. A skipped file reduces this count. Cancelling the whole transfer sends `cancelled=true`. The receiver counts every committed file and flags a discrepancy with the acknowledged count as a connection loss.
 
-Both control requests have empty bodies and return `200 OK` on success. Missing or invalid control fields and malformed fingerprints return `400 Bad Request`.
+Begin and end have empty bodies and return `200 OK` on success. Missing or invalid control fields and malformed fingerprints return `400 Bad Request`.
 
 End is idempotent. If the sender cannot confirm it, the sender retries the identical end once before starting another transfer to that peer. Each attempt has a two-second timeout. If both attempts fail, the sender reports a connection error and keeps acknowledged files marked as delivered. A lost connection can leave the receiver without an end.
 
-Cancelling at the receiver aborts the current write and keeps all committed files. The receiver returns `409 Conflict` with `{"error":"receiver_cancelled"}` on the interrupted upload and any further uploads for that transfer. The sender stops the queue on this status or a broken request pipe. After a broken pipe, the sender uses the end response to check for receiver cancellation. If a file is still in progress and the acknowledged count is short, an end with `cancelled=false` preserves the receiver’s reconnect window for that file. A new begin resets cancellation for that sender.
+### Cancellation and reconnect
+
+While streaming an upload, the sender checks `POST /transfer-status` over a separate request every second, with a two-second timeout. This lets the sender stop while the upload socket is still writing. The receiver returns `200 OK` with `{"received":N}` counting committed files. An untracked sender gets `204 No Content` and stops polling for that upload.
+
+Cancelling at the receiver aborts the current write and keeps all committed files. The receiver returns `409 Conflict` with `{"error":"receiver_cancelled"}` on status, upload and end requests until the next begin. The sender closes the source and stops the queue.
+
+Each upload attempt and its status requests share a random signed 64-bit integer in `X-Tether-Upload`. A delayed reconnect request can only interrupt the matching write. Once a reconnect retires an attempt, the receiver rejects a delayed upload with that ID with `408 Request Timeout`.
+
+When the peer disappears, the upload breaks or a status check fails while progress stalls, the sender has 15 seconds to reconnect. The sender prefers the current address from discovery. While discovery is resolving, it can probe the last address used by this batch. The reconnect request names the expected peer in `X-Tether-Receiver`. The receiver verifies that fingerprint before changing any state. The sender requires the matching `X-Tether-Fingerprint` response header and a valid commit count before restoring a missing peer.
+
+`POST /transfer-status?reconnect=true` invalidates the old write and reads the committed count under the same lock. If the count matches the sender’s acknowledged count, the sender restarts the interrupted file from byte zero, at most twice per file. A local read failure skips that file without reconnecting. One extra commit means only the acknowledgement was lost, so the sender advances to the next file. Any other count or an expired transfer stops the queue.
 
 ### Upload
 
@@ -32,7 +42,7 @@ The receiver responds:
 
 - `200 OK` with `{"savedPath": "<receiver path or content URI>"}` on success.
 - `400 Bad Request` with `{"error":"invalid_relative_path"}` when the `name` parameter is missing, empty, or rejected by [path sanitization](#path-sanitization).
-- `408 Request Timeout` with `{"error":"transfer_expired"}` when a tracked upload loses its transfer, including after a reconnect deadline. The sender stops the queue and reports a connection failure.
+- `408 Request Timeout` with `{"error":"transfer_expired"}` when a tracked upload loses its transfer. A status check also returns this while the receiver awaits reconnect. If the reconnect request itself returns 408, the transfer has expired.
 - `500 Internal Server Error` with `{"error":"<message>"}` on storage failure (disk full, canonical-realisation rejection, short write).
 
 The receiver does **not** accept a request without a usable `name`. Tether is pre-MVP, no compat surface — silent fallbacks here would only hide bugs.
@@ -107,5 +117,5 @@ For each, the reason it was rejected — short, because none was close.
 
 - Pre-flight negotiation of available space or a full file manifest.
 - The MediaStore-side shape of the storage seam on Android.
-- Resume / partial-transfer semantics. Post-MVP; out of scope.
+- Resuming a partially written file from a byte offset.
 - The Ktor engine carrying these routes — owned by [`adr-network-stack.md`](adr/adr-network-stack.md). The contract above must remain expressible on every engine that ADR allows.

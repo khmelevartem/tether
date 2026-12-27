@@ -15,6 +15,8 @@ sealed class SendResult {
     @Serializable
     data class Failure(
         val reason: String,
-        val interrupted: Boolean = false,
-    ) : SendResult()
+        val kind: Kind = Kind.Rejected,
+    ) : SendResult() {
+        enum class Kind { Rejected, Interrupted, Unreadable }
+    }
 }
