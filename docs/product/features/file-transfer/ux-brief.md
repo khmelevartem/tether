@@ -465,7 +465,7 @@ Each row is a single component with a stable layout across all statuses:
 **States.**
 
 - **In-progress:** the row of the active file shows the In progress trailing indicator with live byte progress; queued files show Queued; finished files show Done. As each file finishes, its trailing indicator transitions Queued → In progress → Done; the row's position in the list does not change. The aggregate header strip recomputes live. When the underlying transfer reaches a terminal state while this screen is open, the screen transitions in-place: no In progress indicator remains, [Cancel transfer button] disappears, failed-row affordances become live. The user is never navigated away involuntarily.
-- **Terminal — all success:** every row shows Done. No retry affordances. Aggregate strip: "Received \<N\> of \<N\> files" / "Sent \<N\> of \<N\> files".
+- **Terminal — all success:** every row shows Done. No retry affordances. The aggregate strip shows the full count without a failure suffix.
 - **Terminal — partial:** mix of Done and Failed rows. Sender side: per-row retry on each Failed row + [Retry all →] CTA at top of list. Receiver side: Failed rows are non-interactive (no retry).
 - **Terminal — all failed:** every row Failed. Sender side: [Retry all →] CTA visible at top.
 - **Loading:** brief indicator while the file list materializes. Rare.
@@ -485,7 +485,7 @@ Each row is a single component with a stable layout across all statuses:
 
 - "Sending \<X\> of \<Y\>…" / "Receiving \<X\> of \<Y\>…" (subtitle, in-progress)
 - "Received \<X\> of \<Y\> files" / "Sent \<X\> of \<Y\> files" (subtitle, terminal)
-- "\<X\> of \<Y\> sent · \<K\> failed" (aggregate header strip; "· \<K\> failed" omitted when K=0)
+- "\<X\> of \<Y\> received" / "\<X\> of \<Y\> sent" (aggregate header strip). Append " · \<K\> failed" if any files failed.
 - Per-row: file name + size (with status icon trailing); size omitted only when never known
 - "Retry all" (CTA)
 - "Cancel" (top bar trailing button, in-progress mode)

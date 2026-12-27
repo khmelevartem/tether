@@ -5,6 +5,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.io.readByteArray
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -35,6 +37,26 @@ class FileSourceExtTest {
         file.writeText("first")
         val source = file.toFileSources().single()
         file.writeText("second")
+        assertFailsWith<UnreadableSourceException> { source.openReadChannel(1L) }
+    }
+
+    @Test
+    fun `resume rejects a same-size replacement with a different identity`() = runTest {
+        val file = tmp.newFile("resume.bin").toPath()
+        val replacement = tmp.newFile("replacement.bin").toPath()
+        Files.write(file, byteArrayOf(1, 2, 3))
+        Files.write(replacement, byteArrayOf(4, 5, 6))
+        val source = JvmPathFileSource(file)
+        if (Files.readAttributes(file, "basic:fileKey")["fileKey"] != null) {
+            Files.setLastModifiedTime(replacement, Files.getLastModifiedTime(file))
+        } else {
+            Files.setLastModifiedTime(
+                replacement,
+                java.nio.file.attribute.FileTime
+                    .fromMillis(1000000000000L),
+            )
+        }
+        Files.move(replacement, file, StandardCopyOption.REPLACE_EXISTING)
         assertFailsWith<UnreadableSourceException> { source.openReadChannel(1L) }
     }
 
