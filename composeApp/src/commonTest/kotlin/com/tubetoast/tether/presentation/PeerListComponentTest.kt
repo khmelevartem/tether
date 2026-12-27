@@ -10,6 +10,7 @@ import com.tubetoast.tether.peer.PeersRepository
 import com.tubetoast.tether.presentation.transfer.PeerTransferComponent
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PeerIdentity
+import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.FakeFilePicker
 import com.tubetoast.tether.transfer.FakeFileSource
 import com.tubetoast.tether.transfer.OpenTarget
@@ -18,6 +19,8 @@ import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PickKind
 import com.tubetoast.tether.transfer.ReceiveEvent
 import com.tubetoast.tether.transfer.ReceivedFiles
+import com.tubetoast.tether.transfer.UploadInterruptedException
+import com.tubetoast.tether.transfer.fakeBatchSender
 import com.tubetoast.tether.transfer.toPeerIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,7 +105,7 @@ class PeerListComponentTest {
     }
 
     @Test
-    fun `offline peer with active transfer is not in rows when absent from emit`() = runTest {
+    fun `offline peer with successful send leaves the list when absent from emit`() = runTest {
         val flow = MutableStateFlow(listOf(deviceA))
         val component = buildComponent(flow = flow, coroutineScope = backgroundScope)
         runCurrent()
@@ -120,6 +123,45 @@ class PeerListComponentTest {
                 .firstOrNull { it.peerId == deviceA.toPeerIdentity() },
         )
         assertNull(component.peerTransferComponent(deviceA.toPeerIdentity()))
+    }
+
+    @Test
+    fun `an outgoing reconnect keeps the card until the peer returns`() = runTest {
+        val device = deviceA.copy(fingerprint = "peer")
+        val flow = MutableStateFlow(listOf(device))
+        val component = buildComponent(
+            flow = flow,
+            coroutineScope = backgroundScope,
+            batchSenderFactory = fakeBatchSender(
+                sendOneOverride = { _, _ -> throw UploadInterruptedException("lost") },
+            ),
+        )
+        runCurrent()
+        val row = component.state.value.rows
+            .single()
+        row.startOutbound(listOf(FakeFileSource("file.txt", 10L)))
+        runCurrent()
+        assertIs<PeerTransferState.Reconnecting>(row.peerState.transfer)
+        flow.value = emptyList()
+        runCurrent()
+        assertSame(
+            row,
+            component.state.value.rows
+                .single(),
+        )
+        assertFalse(row.peerState.isOnline)
+        flow.value = listOf(device.copy(port = 9091))
+        runCurrent()
+        assertSame(
+            row,
+            component.state.value.rows
+                .single(),
+        )
+        assertTrue(row.peerState.isOnline)
+        assertEquals(9091, row.peerState.device.port)
+        row.onCancel()
+        runCurrent()
+        assertIs<PeerTransferState.Cancelled>(row.peerState.transfer)
     }
 
     @Test
@@ -387,6 +429,7 @@ class PeerListComponentTest {
         filePicker: FakeFilePicker = FakeFilePicker(result = emptyList()),
         onEngineCreated: (PeerTransferEngine) -> Unit = {},
         receivedFiles: ReceivedFiles = ReceivedFiles { null },
+        batchSenderFactory: () -> BatchSender = fakeBatchSender(),
     ): PeerListComponent {
         val lifecycle = LifecycleRegistry()
         val context = DefaultComponentContext(lifecycle)
@@ -400,6 +443,7 @@ class PeerListComponentTest {
             peerTransferComponentFactory = fakePeerTransferComponentFactory(
                 coroutineScope = coroutineScope,
                 onDestroyContext = onDestroyContext,
+                batchSenderFactory = batchSenderFactory,
                 onEngineCreated = onEngineCreated,
                 receivedFiles = receivedFiles,
                 filePicker = filePicker,

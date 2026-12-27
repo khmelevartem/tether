@@ -2,15 +2,20 @@ package com.tubetoast.tether
 
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.transfer.Direction
+import com.tubetoast.tether.transfer.FakeFileSource
 import com.tubetoast.tether.transfer.InboundUpdate
 import com.tubetoast.tether.transfer.PartialOutcome
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.ReceiveEvent
 import com.tubetoast.tether.transfer.TransferErrorReason
+import com.tubetoast.tether.transfer.fakePeerTransferEngineRegistry
+import kotlinx.coroutines.test.runTest
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 class CliReceiveTest {
     private val bytes = ByteArrayOutputStream()
@@ -19,6 +24,57 @@ class CliReceiveTest {
 
     private fun emit(id: String, event: ReceiveEvent, state: PeerTransferState = PeerTransferState.Idle) =
         output.receive(InboundUpdate(PeerIdentity(id), event, state))
+
+    @Test
+    fun `cancel without a name stops the only receive and never the outgoing batch`() = runTest {
+        val registry = fakePeerTransferEngineRegistry(backgroundScope)
+        val receiver = registry.engineFor(PeerIdentity("a"))
+        val outbound = registry.engineFor(PeerIdentity("b"))
+        assertTrue(outbound.startOutbound(listOf(FakeFileSource("out", 1))))
+        receiver.handleInbound(ReceiveEvent.Started(2))
+        receiver.handleInbound(ReceiveEvent.FileCompleted("first", "/first", 1))
+        handleCancel(registry, output, null)
+        val result = assertIs<PeerTransferState.Received>(receiver.state.value)
+        assertEquals(PartialOutcome.ReceiverCancelled, result.partialReason)
+        assertEquals(1, result.received)
+        handleCancel(registry, output, null)
+        assertEquals("[cancel] No incoming transfer.", bytes.toString().trim())
+        assertIs<PeerTransferState.ActiveOutbound>(outbound.state.value)
+    }
+
+    @Test
+    fun `cancel by sender uses the displayed name during reconnect and rejects ambiguity`() = runTest {
+        val registry = fakePeerTransferEngineRegistry(backgroundScope)
+        val a = registry.engineFor(PeerIdentity("a"))
+        val b = registry.engineFor(PeerIdentity("b"))
+        names["b"] = "My Mac"
+        val start = ReceiveEvent.Started(1)
+        a.handleInbound(start)
+        b.handleInbound(start)
+        emit("b", start)
+        b.handleInbound(ReceiveEvent.ConnectionLost)
+        names.remove("b")
+        handleCancel(registry, output, null)
+        handleCancel(registry, output, "missing")
+        assertIs<PeerTransferState.ActiveInbound>(a.state.value)
+        assertIs<PeerTransferState.Reconnecting>(b.state.value)
+        handleCancel(registry, output, "My Mac")
+        assertIs<PeerTransferState.ActiveInbound>(a.state.value)
+        assertIs<PeerTransferState.Received>(b.state.value)
+    }
+
+    @Test
+    fun `cancel refuses duplicate sender names`() = runTest {
+        val registry = fakePeerTransferEngineRegistry(backgroundScope)
+        names["b"] = "Phone"
+        for (id in names.keys) registry.engineFor(PeerIdentity(id)).handleInbound(ReceiveEvent.Started(1))
+        handleCancel(registry, output, "Phone")
+        assertTrue(
+            registry.engines.value.values
+                .all { it.state.value is PeerTransferState.ActiveInbound },
+        )
+        assertTrue(bytes.toString().contains("Multiple senders"))
+    }
 
     @Test
     fun `interleaved transfers retain their sender and print exactly one safe line per event`() {

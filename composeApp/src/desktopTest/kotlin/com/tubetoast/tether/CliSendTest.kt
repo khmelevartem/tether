@@ -96,7 +96,7 @@ class CliSendTest {
 
     private fun buildRegistry(target: Device, client: FileClient): PeerTransferEngineRegistry {
         val store = DiscoveredDevicesStore().also { it.upsert(target) }
-        val peerFileSender = PeerFileSender(client, store)
+        val peerFileSender = PeerFileSender(target.toPeerIdentity(), client, store)
         val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         return PeerTransferEngineRegistry(
             appScope = appScope,
@@ -107,7 +107,7 @@ class CliSendTest {
                     batchSenderFactory = {
                         BatchSender(
                             sendOne = { source, onProgress ->
-                                peerFileSender.send(peer, source, onProgress)
+                                peerFileSender.send(source, onProgress)
                             },
                             connectionMonitor = NoOpConnectionMonitor,
                         )
@@ -424,12 +424,12 @@ class CliSendTest {
         val reconnectMonitor = object : ConnectionMonitor {
             override val drops = dropChannel.receiveAsFlow()
 
-            override suspend fun awaitReconnect(timeout: kotlin.time.Duration): Boolean = true
+            override suspend fun awaitReconnect(sentFiles: Int): Int = sentFiles
         }
 
         var sendCallCount = 0
         val reconnectStore = DiscoveredDevicesStore().also { it.upsert(device) }
-        val reconnectSender = PeerFileSender(fileClient, reconnectStore)
+        val reconnectSender = PeerFileSender(device.toPeerIdentity(), fileClient, reconnectStore)
         val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val reconnectRegistry = PeerTransferEngineRegistry(
             appScope = appScope,
@@ -445,7 +445,7 @@ class CliSendTest {
                                     sendStarted.complete(Unit)
                                     awaitCancellation()
                                 }
-                                reconnectSender.send(peer, source, onProgress)
+                                reconnectSender.send(source, onProgress)
                             },
                             connectionMonitor = reconnectMonitor,
                         )
@@ -763,7 +763,7 @@ class CliSendTest {
         failOnCall: Int,
     ): Pair<PeerTransferEngineRegistry, AtomicInteger> {
         val store = DiscoveredDevicesStore().also { it.upsert(target) }
-        val peerFileSender = PeerFileSender(client, store)
+        val peerFileSender = PeerFileSender(target.toPeerIdentity(), client, store)
         val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val registry = PeerTransferEngineRegistry(
             appScope = appScope,
@@ -778,7 +778,7 @@ class CliSendTest {
                                 if (n == failOnCall) {
                                     throw PeerUnreachableException(RuntimeException("forced failure on call $n"))
                                 }
-                                peerFileSender.send(peer, source, onProgress)
+                                peerFileSender.send(source, onProgress)
                             },
                             connectionMonitor = NoOpConnectionMonitor,
                         )

@@ -10,10 +10,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.DurationUnit
 import kotlin.time.TimeSource
+
+internal const val MAX_FILE_RESTARTS = 2
 
 class UnreadableSourceException(
     val sourceName: String,
@@ -49,9 +53,22 @@ class BatchSender(
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val dispatcher: CoroutineDispatcher = IoDispatcher.limitedParallelism(1),
     private val tracker: TransferActivityTracker = NoOpTransferActivityTracker,
-    private val begin: suspend (totalFiles: Int, totalBytes: Long?) -> Boolean = { _, _ -> true },
-    private val end: suspend (sentFiles: Int, cancelled: Boolean) -> Unit = { _, _ -> },
+    private val beginTransfer: suspend (totalFiles: Int, totalBytes: Long?) -> Boolean = { _, _ -> true },
+    private val endTransfer: suspend (sentFiles: Int, cancelled: Boolean) -> Unit = { _, _ -> },
 ) {
+    private enum class BatchState {
+        Opening,
+        Sending,
+        NetworkLost,
+        SenderCancelled,
+        ReceiverCancelled,
+        Interrupted,
+        EndFailed,
+        ;
+
+        val cancelled: Boolean get() = this == SenderCancelled || this == ReceiverCancelled
+    }
+
     private var currentSendJob: Job? = null
     private var currentFileName: String? = null
     private var cancelledGeneration: Long = -1L
@@ -83,19 +100,17 @@ class BatchSender(
         val perFile: MutableList<PerFileStatus> = sources
             .map { PerFileStatus.Queued(it.name, it.sizeBytes) }
             .toMutableList()
+        val restarts = IntArray(sources.size)
         var sentBytes = 0L
-        var senderCancelled = false
-        var receiverCancelled = false
-        var interrupted = false
-        var sendEnd = false
-        var endFailed = false
+        var state = BatchState.Opening
 
         try {
             // Cancellation must not race an acknowledged begin and leave it without an end.
-            val opened = withContext(NonCancellable) { begin(sources.size, sources.totalBytes()) }
-            sendEnd = opened
+            if (withContext(NonCancellable) { beginTransfer(sources.size, sources.totalBytes()) }) {
+                state = BatchState.Sending
+            }
             ensureActive()
-            if (!opened) {
+            if (state == BatchState.Opening) {
                 val failed = sources.map { PerFileStatus.Failed(it.name, it.sizeBytes, FailureReason.PeerUnreachable) }
                 val outcome = BatchOutcome.Failed(TransferErrorReason.PeerUnreachable, 0)
                 emit(BatchProgress.Completed(outcome, failed))
@@ -173,8 +188,8 @@ class BatchSender(
                     FailureReason.ReceiverWriteFailed(e.httpStatus)
                 } catch (e: PeerUnreachableException) {
                     FailureReason.PeerUnreachable
-                } catch (e: CancellationException) {
-                    if (!dropDetected) throw e
+                } catch (_: UploadInterruptedException) {
+                    dropDetected = true
                     null
                 } finally {
                     currentSendJob = null
@@ -190,26 +205,22 @@ class BatchSender(
                 }
 
                 if (dropDetected) {
-                    emit(
-                        BatchProgress.Reconnecting(
-                            remainingSeconds = reconnectionTimeout.inWholeSeconds.toInt(),
-                            snapshotBeforeDrop = lastSending,
-                        ),
-                    )
-                    if (connectionMonitor.awaitReconnect(reconnectionTimeout)) {
+                    val confirmed = perFile.count { it is PerFileStatus.Done }
+                    val received = reconnect(confirmed, lastSending, emit)
+                    if (received == confirmed && restarts[i] < MAX_FILE_RESTARTS) {
+                        restarts[i]++
                         sentBytes -= bytesDone
                         perFile[i] = PerFileStatus.Queued(src.name, src.sizeBytes)
                         continue
-                    } else {
+                    }
+                    // If the response alone was lost, the receiver already has this file.
+                    if (received != confirmed + 1) {
                         for (j in i until sources.size) {
                             perFile[j] =
                                 PerFileStatus.Failed(sources[j].name, sources[j].sizeBytes, FailureReason.NetworkLost)
                         }
-                        sendEnd = false
-                        val outcome = BatchOutcome.Failed(
-                            TransferErrorReason.NetworkLost,
-                            perFile.count { it is PerFileStatus.Done },
-                        )
+                        state = BatchState.NetworkLost
+                        val outcome = BatchOutcome.Failed(TransferErrorReason.NetworkLost, confirmed)
                         emit(BatchProgress.Completed(outcome, perFile.toList()))
                         return@withContext outcome
                     }
@@ -219,50 +230,48 @@ class BatchSender(
                 perFile[i] = PerFileStatus.Done(src.name, src.sizeBytes)
                 i++
             }
-        } catch (_: ReceiverCancelledException) {
-            receiverCancelled = true
-        } catch (_: UploadInterruptedException) {
-            // An early HTTP rejection may break the request pipe before the status arrives.
-            interrupted = true
-        } catch (_: CancellationException) {
-            senderCancelled = true
+        } catch (e: Exception) {
+            val termination = when (e) {
+                is ReceiverCancelledException -> BatchState.ReceiverCancelled
+                is UploadInterruptedException -> BatchState.Interrupted
+                is CancellationException -> BatchState.SenderCancelled
+                else -> throw e
+            }
+            if (state != BatchState.Sending) return@withContext finishBatch(termination, perFile, emit)
+            state = termination
         } finally {
-            if (sendEnd) {
+            if (state != BatchState.Opening && state != BatchState.NetworkLost) {
                 val sent = perFile.count { it is PerFileStatus.Done }
                 try {
-                    withContext(NonCancellable) { end(sent, senderCancelled) }
+                    withContext(NonCancellable) { endTransfer(sent, state == BatchState.SenderCancelled) }
                 } catch (_: ReceiverCancelledException) {
-                    receiverCancelled = true
+                    state = BatchState.ReceiverCancelled
                 } catch (_: PeerUnreachableException) {
-                    endFailed = true
+                    if (!state.cancelled) state = BatchState.EndFailed
                 }
             }
         }
+        finishBatch(state, perFile, emit)
+    }
 
-        if (senderCancelled || receiverCancelled || interrupted) {
-            val cancelled = senderCancelled || receiverCancelled
-            val reason = if (cancelled) FailureReason.TransferCancelled else FailureReason.PeerUnreachable
-            val remaining = mutableListOf<String>()
-            for (j in perFile.indices) {
-                val st = perFile[j]
-                if (st is PerFileStatus.Queued || st is PerFileStatus.InProgress) {
-                    remaining.add(st.name)
-                    perFile[j] = PerFileStatus.Failed(st.name, st.size, reason)
-                }
-            }
-            if (cancelled) {
-                val outcome = BatchOutcome.Cancelled(perFile.count { it is PerFileStatus.Done }, remaining)
-                emit(BatchProgress.Completed(outcome, perFile.toList()))
-                return@withContext outcome
+    private suspend fun reconnect(
+        confirmed: Int,
+        snapshot: BatchProgress.Sending,
+        emit: suspend (BatchProgress) -> Unit,
+    ): Int? = withTimeoutOrNull(reconnectionTimeout) {
+        val seconds = reconnectionTimeout.inWholeSeconds.toInt().coerceAtLeast(1)
+        emit(BatchProgress.Reconnecting(seconds, snapshot))
+        val countdown = launch {
+            for (remaining in seconds - 1 downTo 1) {
+                delay(1.seconds)
+                emit(BatchProgress.Reconnecting(remaining, snapshot))
             }
         }
-        if (endFailed) {
-            val sent = perFile.count { it is PerFileStatus.Done }
-            val outcome = BatchOutcome.Failed(TransferErrorReason.PeerUnreachable, sent)
-            emit(BatchProgress.Completed(outcome, perFile.toList()))
-            return@withContext outcome
+        try {
+            connectionMonitor.awaitReconnect(confirmed)
+        } finally {
+            countdown.cancel()
         }
-        return@withContext finalizeOutcome(perFile, emit)
     }
 
     private fun buildSending(
@@ -287,29 +296,30 @@ class BatchSender(
     // A lazily materialized source may only learn its size while sending.
     private fun List<FileSource>.totalBytes(): Long? = sumOf { it.sizeBytes ?: return null }
 
-    private suspend fun finalizeOutcome(
+    private suspend fun finishBatch(
+        state: BatchState,
         perFile: MutableList<PerFileStatus>,
         emit: suspend (BatchProgress) -> Unit,
     ): BatchOutcome {
+        val remaining = mutableListOf<String>()
+        if (state != BatchState.Sending) {
+            val reason = if (state.cancelled) FailureReason.TransferCancelled else FailureReason.PeerUnreachable
+            for ((index, file) in perFile.withIndex()) {
+                if (file is PerFileStatus.Queued || file is PerFileStatus.InProgress) {
+                    remaining.add(file.name)
+                    perFile[index] = PerFileStatus.Failed(file.name, file.size, reason)
+                }
+            }
+        }
         val doneCount = perFile.count { it is PerFileStatus.Done }
-        val failedEntries = perFile.filterIsInstance<PerFileStatus.Failed>()
-        val failedNames = failedEntries.map { it.name }
-
-        if (failedNames.isEmpty()) {
-            val outcome = BatchOutcome.AllSent
-            emit(BatchProgress.Completed(outcome, perFile.toList()))
-            return outcome
+        val failed = perFile.filterIsInstance<PerFileStatus.Failed>()
+        val outcome = when {
+            state.cancelled -> BatchOutcome.Cancelled(doneCount, remaining)
+            state == BatchState.EndFailed -> BatchOutcome.Failed(TransferErrorReason.PeerUnreachable, doneCount)
+            failed.isEmpty() -> BatchOutcome.AllSent
+            doneCount == 0 && failed.any { !it.cancelledByUser } -> BatchOutcome.Failed(failed.dominantErrorReason(), 0)
+            else -> BatchOutcome.PartialSent(failed.map { it.name })
         }
-
-        val allCancelledByUser = failedEntries.all { it.cancelledByUser }
-        if (doneCount == 0 && !allCancelledByUser) {
-            val errorReason = failedEntries.dominantErrorReason()
-            val outcome = BatchOutcome.Failed(errorReason, 0)
-            emit(BatchProgress.Completed(outcome, perFile.toList()))
-            return outcome
-        }
-
-        val outcome = BatchOutcome.PartialSent(failedNames)
         emit(BatchProgress.Completed(outcome, perFile.toList()))
         return outcome
     }

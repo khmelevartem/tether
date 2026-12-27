@@ -66,9 +66,9 @@ internal class IosFileSource(
     private var closed = false
 
     override suspend fun openReadChannel(): ByteReadChannel {
+        closed = false
         if (securityScoped) {
-            url.startAccessingSecurityScopedResource()
-            accessStarted = true
+            accessStarted = url.startAccessingSecurityScopedResource()
         }
         return try {
             buildReadChannel()

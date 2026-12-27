@@ -20,6 +20,12 @@ class DiscoveredDevicesStore {
         }
     }
 
+    internal fun restoreIfAbsent(device: Device) {
+        _devices.update { current ->
+            if (current.any { it.fingerprint == device.fingerprint }) current else current + device
+        }
+    }
+
     private fun List<Device>.replaceMatchingFingerprint(device: Device): List<Device>? {
         val fp = device.fingerprint ?: return null
         val idx = indexOfFirst { it.fingerprint == fp }

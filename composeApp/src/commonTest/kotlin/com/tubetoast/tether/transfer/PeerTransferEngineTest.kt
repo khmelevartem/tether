@@ -91,6 +91,69 @@ class PeerTransferEngineTest {
     }
 
     @Test
+    fun `reconnect fences stale writes and counts only committed files`() = runTest {
+        val engine = buildEngine(scope = backgroundScope)
+        engine.handleInbound(ReceiveEvent.Started(2))
+        engine.handleInbound(ReceiveEvent.FileCompleted("first", "/first", 10L))
+        val stale = launch {
+            engine.receiveUpload(ReceiveEvent.Progress("second", 0L, 20L), attemptId = 1L) { awaitCancellation() }
+        }
+        runCurrent()
+        assertEquals(1, engine.receivedFileCount())
+        assertTrue(stale.isActive)
+        assertEquals(1, engine.receivedFileCount(reconnect = true, attemptId = 1L))
+        stale.join()
+        assertTrue(stale.isCancelled)
+        assertNull(engine.receivedFileCount())
+        engine.receiveUpload(ReceiveEvent.Progress("second", 0L, 20L), attemptId = 2L) { attempt ->
+            assertNull(engine.receivedFileCount(reconnect = true, attemptId = 1L))
+            attempt.commit(ReceiveEvent.FileCompleted("second", "/second", 20L)) {}
+        }
+        assertEquals(2, engine.receivedFileCount(reconnect = true))
+        engine.handleInbound(ReceiveEvent.BatchCompleted(2))
+        val result = assertIs<PeerTransferState.Received>(engine.state.value)
+        assertEquals(2, result.received)
+        assertEquals(2, result.perFile.size)
+        assertNull(result.partialReason)
+    }
+
+    @Test
+    fun `a late upload cannot replace or duplicate its retry`() = runTest {
+        val engine = engineInActiveInbound()
+        val progress = ReceiveEvent.Progress("file", 0L, 10L)
+        val completed = ReceiveEvent.FileCompleted("file", "/file", 10L)
+
+        suspend fun rejectLateUpload() {
+            val failure = assertFailsWith<UploadAborted> {
+                engine.receiveUpload(progress, attemptId = 1L) { error("retired upload admitted") }
+            }
+            assertFalse(failure.receiverCancelled)
+        }
+        repeat(2) { assertEquals(0, engine.receivedFileCount(reconnect = true, attemptId = 1L)) }
+        engine.receiveUpload(progress, attemptId = 2L) { retry ->
+            rejectLateUpload()
+            retry.commit(completed) {}
+        }
+        rejectLateUpload()
+        assertEquals(1, engine.receivedFileCount())
+        engine.handleInbound(ReceiveEvent.BatchCompleted(1))
+        engine.handleInbound(ReceiveEvent.Started(1))
+        engine.receiveUpload(progress, attemptId = 1L) { it.commit(completed) {} }
+        assertEquals(1, engine.receivedFileCount())
+    }
+
+    @Test
+    fun `extra reconnect attempts expire the transfer instead of evicting retired upload IDs`() = runTest {
+        val engine = buildEngine(scope = backgroundScope)
+        engine.handleInbound(ReceiveEvent.Started(Int.MAX_VALUE))
+        repeat(MAX_FILE_RESTARTS + 1) { index ->
+            repeat(2) { assertEquals(0, engine.receivedFileCount(reconnect = true, attemptId = index.toLong())) }
+        }
+        assertNull(engine.receivedFileCount(reconnect = true, attemptId = Long.MAX_VALUE))
+        assertEquals(TransferErrorReason.NetworkLost, assertIs<PeerTransferState.Error>(engine.state.value).reason)
+    }
+
+    @Test
     fun `startOutbound while Active is no-op`() = runTest {
         val pauseChannel = Channel<Unit>(0)
         val engine = buildEngine(pauseChannel = pauseChannel, scope = backgroundScope)
@@ -131,9 +194,9 @@ class PeerTransferEngineTest {
             inboundUpdates = InboundUpdates(),
             batchSenderFactory = {
                 BatchSender(
-                    begin = { _, _ -> frames.add("begin") },
+                    beginTransfer = { _, _ -> frames.add("begin") },
                     sendOne = { source, _ -> if (source.name == "first") awaitCancellation() },
-                    end = { _, cancelled ->
+                    endTransfer = { _, cancelled ->
                         if (cancelled) finish.await()
                         frames.add("end $cancelled")
                     },
@@ -672,7 +735,7 @@ class PeerTransferEngineTest {
             batchSenderFactory = {
                 BatchSender(
                     sendOne = { _, _ -> uploads++ },
-                    end = { _, _ -> throw PeerUnreachableException() },
+                    endTransfer = { _, _ -> throw PeerUnreachableException() },
                     connectionMonitor = FakeConnectionMonitor(),
                     dispatcher = StandardTestDispatcher(testScheduler),
                 )

@@ -61,7 +61,7 @@ internal class AndroidTreeUploadStorage(
     }
 
     override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long =
-        writeContentUri(body, handle, onProgress, resolver::openOutputStream)
+        handle.writeContentUri(body, onProgress, resolver::openOutputStream)
 
     override fun abort(handle: UploadHandle) = synchronized(lock) {
         try {

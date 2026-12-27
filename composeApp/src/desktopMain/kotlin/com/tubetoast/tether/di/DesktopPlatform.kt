@@ -5,11 +5,15 @@ import com.tubetoast.tether.discovery.DiscoveredDevicesStore
 import com.tubetoast.tether.discovery.MdnsDiscoveryJmdns
 import com.tubetoast.tether.discovery.bonjour.MdnsDiscoveryBonjour
 import com.tubetoast.tether.identity.DeviceIdentityStore
+import com.tubetoast.tether.transfer.DesktopReceiptTray
+import com.tubetoast.tether.transfer.DesktopSaveLocationPicker
 import com.tubetoast.tether.transfer.FilePicker
 import com.tubetoast.tether.transfer.LinuxFilePicker
 import com.tubetoast.tether.transfer.MacFilePicker
+import com.tubetoast.tether.transfer.MacReceiptNotifications
 import com.tubetoast.tether.transfer.WindowHolder
 import com.tubetoast.tether.transfer.WindowsFilePicker
+import com.tubetoast.tether.transfer.displayReceipt
 import kotlinx.coroutines.Dispatchers
 import java.io.File
 
@@ -19,6 +23,10 @@ internal sealed interface DesktopPlatform {
 
     fun guiFilePicker(windowHolder: WindowHolder): FilePicker
 
+    fun saveLocationPicker(windowHolder: WindowHolder) = DesktopSaveLocationPicker(windowHolder)
+
+    fun receiptTray(windowHolder: WindowHolder) = DesktopReceiptTray(windowHolder::displayReceipt)
+
     fun mdnsDelegate(store: DiscoveredDevicesStore, identity: DeviceIdentityStore): DeviceDiscovery
 
     fun preferencesDir(userHome: String): File
@@ -26,7 +34,12 @@ internal sealed interface DesktopPlatform {
     object MacOs : DesktopPlatform {
         override val fileManagerName = "Finder"
 
+        override fun receiptTray(windowHolder: WindowHolder) = DesktopReceiptTray(MacReceiptNotifications()::display)
+
         override fun guiFilePicker(windowHolder: WindowHolder): FilePicker = MacFilePicker(windowHolder)
+
+        override fun saveLocationPicker(windowHolder: WindowHolder) =
+            DesktopSaveLocationPicker { MacFilePicker.openPanel(saveFolder = true).singleOrNull() }
 
         // JmDNS can't see external Wi-Fi peers on macOS; Bonjour talks to the system DNS-SD daemon.
         override fun mdnsDelegate(store: DiscoveredDevicesStore, identity: DeviceIdentityStore): DeviceDiscovery =

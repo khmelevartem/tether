@@ -46,8 +46,8 @@ class PeerListComponent(
                 val newIds = peers.map { it.id }.toSet()
 
                 val absent = previous.values.filter { it.peerId !in newIds }
-                val (receipts, evicted) = absent.partition { row ->
-                    row.retainOfflineReceipt {
+                val (retained, evicted) = absent.partition { row ->
+                    row.retainOfflineTransfer {
                         _state.update { it.copy(rows = it.rows - row) }
                         row.destroyContext()
                     }
@@ -66,7 +66,7 @@ class PeerListComponent(
                         createComponent(peer)
                     }
                 }
-                _state.update { it.copy(rows = newRows + receipts) }
+                _state.update { it.copy(rows = newRows + retained) }
             }.launchIn(coroutineScope)
     }
 

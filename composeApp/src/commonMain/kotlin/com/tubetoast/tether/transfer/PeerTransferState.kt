@@ -1,5 +1,7 @@
 package com.tubetoast.tether.transfer
 
+import kotlin.time.Duration
+
 sealed interface PeerTransferState {
     data object Idle : PeerTransferState
 
@@ -47,7 +49,85 @@ sealed interface PeerTransferState {
         val bytesPerSec: Long?,
         val perFile: List<PerFileStatus>,
         val saveLocation: String? = null,
-    ) : PeerTransferState
+    ) : PeerTransferState {
+        internal fun receive(event: ReceiveEvent, reconnectionTimeout: Duration): PeerTransferState {
+            val pending = perFile.lastOrNull() as? PerFileStatus.InProgress
+            val finished = if (pending == null) perFile else perFile.dropLast(1)
+            val completedBytes = receivedBytes - (pending?.bytesDone ?: 0L)
+
+            fun interruptedRows(reason: FailureReason) = if (pending == null) {
+                finished
+            } else {
+                finished + PerFileStatus.Failed(pending.name, pending.size, reason)
+            }
+
+            return when (event) {
+                is ReceiveEvent.Started, is ReceiveEvent.MovedToPhotos -> this
+                is ReceiveEvent.Progress -> copy(
+                    currentFile = event.name,
+                    currentIndex = finished.size.coerceAtMost(totalFiles - 1),
+                    receivedBytes = completedBytes + event.receivedBytes,
+                    bytesPerSec = event.bytesPerSec,
+                    perFile = finished + PerFileStatus.InProgress(event.name, event.totalBytes, event.receivedBytes),
+                )
+                is ReceiveEvent.FileCompleted -> copy(
+                    currentIndex = (finished.size + 1).coerceAtMost(totalFiles - 1),
+                    receivedBytes = completedBytes + event.bytes,
+                    perFile = finished + event.file,
+                )
+                ReceiveEvent.ReceiverCancelled -> Received(
+                    received = finished.count { it is PerFileStatus.Done },
+                    total = totalFiles,
+                    perFile = interruptedRows(FailureReason.TransferCancelled),
+                    partialReason = PartialOutcome.ReceiverCancelled,
+                )
+                is ReceiveEvent.BatchCompleted -> {
+                    val received = minOf(totalFiles, finished.count { it is PerFileStatus.Done })
+                    val missing = totalFiles - received
+                    val reason = when {
+                        event.senderCancelled -> PartialOutcome.SenderCancelled
+                        event.received != received -> PartialOutcome.ConnectionLost
+                        missing <= 0 -> null
+                        finished.any { it is PerFileStatus.Failed && it.reason == FailureReason.CancelledByUser } ->
+                            PartialOutcome.ReceiverCancelled
+                        finished.any { it is PerFileStatus.Failed && it.reason is FailureReason.ReceiverWriteFailed } ->
+                            PartialOutcome.ReceiverWriteFailed
+                        else -> PartialOutcome.FilesUnreadable(missing)
+                    }
+                    val rows = if (event.senderCancelled) {
+                        interruptedRows(
+                            FailureReason.TransferCancelled,
+                        )
+                    } else {
+                        finished
+                    }
+                    Received(received, totalFiles, rows, reason)
+                }
+                is ReceiveEvent.Failed -> copy(
+                    receivedBytes = completedBytes,
+                    perFile = finished + PerFileStatus.Failed(event.file, pending?.size, event.reason),
+                )
+                ReceiveEvent.ConnectionLost -> Reconnecting(
+                    direction = Direction.Inbound,
+                    remainingSeconds = reconnectionTimeout.inWholeSeconds.toInt().coerceAtLeast(1),
+                    snapshotBeforeDrop = this,
+                )
+                ReceiveEvent.ReceiverSuspended, ReceiveEvent.TimedOut -> {
+                    val (reason, failed) = if (event == ReceiveEvent.ReceiverSuspended) {
+                        TransferErrorReason.ReceiverSuspended to FailureReason.ReceiverSuspended
+                    } else {
+                        TransferErrorReason.NetworkLost to FailureReason.NetworkLost
+                    }
+                    PeerTransferState.Error(
+                        reason = reason,
+                        direction = Direction.Inbound,
+                        sent = finished.count { it is PerFileStatus.Done },
+                        perFile = interruptedRows(failed),
+                    )
+                }
+            }
+        }
+    }
 
     data class Reconnecting(
         val direction: Direction,

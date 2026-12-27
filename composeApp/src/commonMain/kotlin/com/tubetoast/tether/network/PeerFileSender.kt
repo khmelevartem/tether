@@ -1,60 +1,89 @@
 package com.tubetoast.tether.network
 
 import com.tubetoast.tether.discovery.DiscoveredDevicesStore
+import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.protocol.SendResult
+import com.tubetoast.tether.transfer.ConnectionDrop
+import com.tubetoast.tether.transfer.ConnectionMonitor
 import com.tubetoast.tether.transfer.FileSource
 import com.tubetoast.tether.transfer.PeerUnreachableException
 import com.tubetoast.tether.transfer.ReceiverCancelledException
+import com.tubetoast.tether.transfer.UnreadableSourceException
 import com.tubetoast.tether.transfer.UploadInterruptedException
 import com.tubetoast.tether.transfer.toPeerIdentity
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlin.random.Random
 
-/** Resolves the latest address for each request so a reconnect can change host or port. */
+/** One per batch. The peer’s fingerprint stays the same when its host or port changes. */
 class PeerFileSender(
+    private val peer: PeerIdentity,
     private val fileClient: FileClient,
     private val discoveredDevicesStore: DiscoveredDevicesStore,
-) {
-    private fun resolve(peer: PeerIdentity) = discoveredDevicesStore.devices.value
-        .firstOrNull { it.toPeerIdentity() == peer }
+) : ConnectionMonitor {
+    private var attemptId: Long? = null
+    private var lastAddress: Device? = null
+    private val address = discoveredDevicesStore.devices.map { peers ->
+        peers.firstOrNull { it.toPeerIdentity() == peer }
+    }
+    override val drops = address.filter { it == null }.map { ConnectionDrop }
 
-    suspend fun begin(peer: PeerIdentity, totalFiles: Int, totalBytes: Long?): Boolean {
-        val device = resolve(peer) ?: return false
+    override suspend fun awaitReconnect(sentFiles: Int): Int? {
+        while (true) {
+            val discovered = address.first()
+            val device = discovered ?: lastAddress ?: return null
+            val received = fileClient.committedCount(device, reconnect = true, attemptId = attemptId)
+            if (received != null) {
+                if (received != sentFiles && received != sentFiles + 1) return null
+                if (discovered == null) discoveredDevicesStore.restoreIfAbsent(device)
+                return received
+            }
+            delay(250L)
+        }
+    }
+
+    suspend fun beginTransfer(totalFiles: Int, totalBytes: Long?): Boolean {
+        val device = address.first() ?: return false
+        lastAddress = device
         return fileClient.beginTransfer(device, totalFiles, totalBytes)
     }
 
-    suspend fun end(peer: PeerIdentity, sentFiles: Int, cancelled: Boolean) {
+    suspend fun endTransfer(sentFiles: Int, cancelled: Boolean) {
         repeat(2) { attempt ->
             if (attempt > 0) delay(250L)
-            val device = resolve(peer) ?: return@repeat
+            val device = address.first() ?: return@repeat
             if (fileClient.endTransfer(device, sentFiles, cancelled)) return
         }
         throw PeerUnreachableException()
     }
 
     suspend fun send(
-        peer: PeerIdentity,
         source: FileSource,
         onProgress: (bytesTransferred: Long, totalBytes: Long?) -> Unit,
     ) {
-        val device = resolve(peer) ?: throw PeerUnreachableException()
+        attemptId = Random.nextLong()
+        val device = address.first() ?: throw UploadInterruptedException("Peer missing from discovery")
+        lastAddress = device
         try {
             when (
                 val result = fileClient.send(
                     device = device,
                     channel = source.openReadChannel(),
-                    // relativePath (not name) so folder sends preserve nesting; the receiver
-                    // sanitizes the wire `name` param as a relative path. Equals name for flat sends.
                     fileName = source.relativePath,
                     totalBytes = source.sizeBytes,
+                    attemptId = attemptId,
                     onProgress = onProgress,
                 )
             ) {
                 is SendResult.Success -> Unit
                 SendResult.ReceiverCancelled -> throw ReceiverCancelledException()
-                is SendResult.Failure -> {
-                    if (result.interrupted) throw UploadInterruptedException(result.reason)
-                    throw PeerUnreachableException(RuntimeException(result.reason))
+                is SendResult.Failure -> when (result.kind) {
+                    SendResult.Failure.Kind.Unreadable -> throw UnreadableSourceException(source.name)
+                    SendResult.Failure.Kind.Interrupted -> throw UploadInterruptedException(result.reason)
+                    SendResult.Failure.Kind.Rejected -> throw PeerUnreachableException(RuntimeException(result.reason))
                 }
             }
         } finally {

@@ -16,6 +16,8 @@ internal interface FoundationLibrary : Library {
 
     fun sel_registerName(selectorName: String?): Pointer?
 
+    fun class_replaceMethod(cls: ID, selName: Pointer?, imp: Callback, types: String): Pointer?
+
     fun class_addMethod(cls: ID?, selName: Pointer?, imp: Callback?, types: String?): Boolean
 
     fun CFStringGetCString(theString: ID?, buffer: ByteArray?, bufferSize: Int, encoding: Int): Byte

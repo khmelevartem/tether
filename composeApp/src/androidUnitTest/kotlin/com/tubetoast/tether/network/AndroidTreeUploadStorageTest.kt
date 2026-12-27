@@ -4,9 +4,11 @@ import android.content.pm.ProviderInfo
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.CancellationSignal
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsProvider
+import android.provider.MediaStore
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.core.app.ActivityOptionsCompat
@@ -16,6 +18,7 @@ import androidx.lifecycle.LifecycleRegistry
 import com.tubetoast.tether.TetherApp
 import com.tubetoast.tether.transfer.AndroidSaveLocationPicker
 import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -79,8 +82,25 @@ class AndroidTreeUploadStorageTest {
     }
 
     @Test
+    fun `the default save location matches the MediaStore relative path for incoming files`() = runTest {
+        val location = app.container.fileTransferPreferences
+            .observeSaveLocation()
+            .first()
+        assertEquals("${Environment.DIRECTORY_DOWNLOADS}/Tether", location)
+        val media = assertIs<AndroidMediaStoreUploadStorage>(app.container.storageForLocation(location))
+        media.resolveDestination("note.txt")
+        media.resolveDestination("docs/today/note.txt")
+        val rows = shadowOf(resolver).insertStatements.filter { it.uri == MediaStore.Downloads.EXTERNAL_CONTENT_URI }
+        assertEquals(
+            listOf(location, "$location/docs/today"),
+            rows.map {
+                it.contentValues.getAsString(MediaStore.Downloads.RELATIVE_PATH)
+            },
+        )
+    }
+
+    @Test
     fun `nested documents stream to the selected tree and duplicate names preserve the original`() = runTest {
-        assertIs<AndroidMediaStoreUploadStorage>(app.container.storageForLocation("Downloads/Tether/"))
         val first = storage.resolveDestination("docs/today/note.txt")
         assertEquals(uri("root/docs/today/note.txt"), first.destination)
         assertEquals(listOf(uri("root"), uri("root/docs"), uri("root/docs/today")), first.savedFolders)

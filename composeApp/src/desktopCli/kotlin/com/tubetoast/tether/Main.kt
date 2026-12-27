@@ -20,6 +20,7 @@ import com.tubetoast.tether.transfer.toPeerIdentity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -167,68 +168,103 @@ class TetherCommand :
 
         val cliScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        echo("Commands: send <peer-name> <path> [path2 ...], retry <peer-name>, list, name <new-name>, quit")
+        echo(
+            "Commands: send <peer-name> <path>..., retry <peer-name>, cancel [peer-name], list, name <new-name>, quit",
+        )
+        echo("  Use cancel to stop a single incoming transfer, or cancel \"My Peer\" to choose a sender.")
         echo("  Tip: use quotes for names/paths with spaces — send \"My Peer\" \"/my path/file.txt\"")
 
-        var lastExit = 0
+        var outgoing: Deferred<CliBatchResult>? = null
         var running = true
         while (running) {
             val line = try {
-                withContext(Dispatchers.IO) { readLine() }
+                withContext(Dispatchers.IO) { readLine()?.trim() }
             } catch (_: java.nio.charset.MalformedInputException) {
                 continue
             } ?: break
-            val tokens = parseTokens(line.trim())
-            when (tokens.firstOrNull()?.lowercase()) {
+            val tokens = parseTokens(line)
+            when (val command = tokens.firstOrNull()?.lowercase()) {
                 "", null -> continue
                 "list" -> {
                     val peers = discovery.discoveredDevices.value
                     if (peers.isEmpty()) {
-                        echo("[list] no peers found")
+                        transferOutput.line("[list] no peers found")
                     } else {
-                        peers.forEach { echo("[list] ${it.name}  (${it.host}:${it.port})") }
+                        peers.forEach { transferOutput.line("[list] ${it.name}  (${it.host}:${it.port})") }
                     }
                 }
                 "name" -> {
                     val arg = tokens.drop(1).joinToString(" ")
-                    cliScope.launch { handleName(container.nameStore, arg) }
+                    cliScope.launch { handleName(container.nameStore, arg, transferOutput::line) }
                 }
-                "send" -> {
-                    if (tokens.size < 3) {
-                        echo("usage: send <peer-name> <path> [path2 ...]")
+                "cancel" -> {
+                    if (tokens.size > 2 || (tokens.size == 1 && line != tokens.first())) {
+                        transferOutput.line("usage: cancel [peer-name]")
                         continue
                     }
-                    val result = handleSend(
-                        engineRegistry = container.peerTransferEngineRegistry,
-                        peers = discovery.discoveredDevices.value,
-                        peerName = tokens[1],
-                        paths = tokens.drop(2).map { Path.of(it) },
-                        output = transferOutput::line,
-                        rawOutput = transferOutput::progress,
-                        onActiveEngine = { activeEngineRef.set(it) },
-                    )
-                    lastExit = result.toExitCode()
+                    handleCancel(container.peerTransferEngineRegistry, transferOutput, tokens.getOrNull(1))
                 }
-                "retry" -> {
+                "send", "retry" -> {
+                    if (command == "send" && tokens.size < 3) {
+                        transferOutput.line("usage: send <peer-name> <path> [path2 ...]")
+                        continue
+                    }
                     if (tokens.size < 2) {
-                        echo("usage: retry <peer-name>")
+                        transferOutput.line("usage: retry <peer-name>")
                         continue
                     }
-                    val result = handleRetry(
-                        engineRegistry = container.peerTransferEngineRegistry,
-                        peers = discovery.discoveredDevices.value,
-                        peerName = tokens[1],
-                        output = transferOutput::line,
-                        rawOutput = transferOutput::progress,
-                        onActiveEngine = { activeEngineRef.set(it) },
-                    )
-                    lastExit = result.toExitCode()
+                    val previous = outgoing
+                    outgoing = async {
+                        previous?.join()
+                        if (command == "send") {
+                            handleSend(
+                                engineRegistry = container.peerTransferEngineRegistry,
+                                peers = discovery.discoveredDevices.value,
+                                peerName = tokens[1],
+                                paths = tokens.drop(2).map { Path.of(it) },
+                                output = transferOutput::line,
+                                rawOutput = transferOutput::progress,
+                                onActiveEngine = activeEngineRef::set,
+                            )
+                        } else {
+                            handleRetry(
+                                engineRegistry = container.peerTransferEngineRegistry,
+                                peers = discovery.discoveredDevices.value,
+                                peerName = tokens[1],
+                                output = transferOutput::line,
+                                rawOutput = transferOutput::progress,
+                                onActiveEngine = activeEngineRef::set,
+                            )
+                        }
+                    }
                 }
                 "quit" -> running = false
-                else -> echo("unknown command: '${tokens[0]}'. Available: send, retry, list, name, quit.")
+                else -> transferOutput.line(
+                    "unknown command: '${tokens[0]}'. Available: send, retry, cancel, list, name, quit.",
+                )
             }
         }
-        throw ProgramResult(lastExit)
+        throw ProgramResult(outgoing?.await()?.toExitCode() ?: 0)
+    }
+}
+
+suspend fun handleCancel(
+    engineRegistry: PeerTransferEngineRegistry,
+    output: CliTransferOutput,
+    peerName: String?,
+) {
+    val matches = engineRegistry.engines.value.filter { (peer, engine) ->
+        engine.isReceiving && (peerName == null || output.senderName(peer) == peerName)
+    }
+    when {
+        matches.size > 1 && peerName == null -> output.line(
+            "[cancel] Multiple incoming transfers. Use cancel <peer-name>.",
+        )
+        matches.size > 1 -> output.line("[cancel] Multiple senders named '$peerName'. Nothing cancelled.")
+        matches.values.singleOrNull()?.cancelInbound() != true -> {
+            val from = peerName?.let { " from '$it'" }.orEmpty()
+            output.line("[cancel] No incoming transfer$from.")
+        }
     }
 }
 

@@ -51,6 +51,20 @@ class IosFileSourceTest {
     }
 
     @Test
+    fun `a retry closes its own read exactly once`() = runTest {
+        val expected = ByteArray(32) { it.toByte() }
+        val path = writeTempFile(tempDirs.newDir(), "retry.bin", expected)
+        var closed = 0
+        val source = IosFileSource(NSURL.fileURLWithPath(path), "retry.bin", expected.size.toLong(), true) { closed++ }
+        repeat(2) {
+            assertTrue(expected.contentEquals(source.drain(expected.size)))
+            source.close()
+            source.close()
+        }
+        assertEquals(2, closed)
+    }
+
+    @Test
     fun `openReadChannel streams exact bytes for small file`() = runTest {
         val dir = tempDirs.newDir()
         val expected = ByteArray(256) { it.toByte() }

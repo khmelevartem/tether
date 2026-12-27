@@ -49,6 +49,7 @@ class PeerTransferEngine(
     private val inboundLock = Mutex()
     private var inboundTimer: Job? = null
     private var inboundUpload: UploadAttempt? = null
+    private val retiredUploads = mutableSetOf<Long>()
     private var receiverCancelled = false
     private var awaitingForeground = false
 
@@ -71,15 +72,22 @@ class PeerTransferEngine(
         return _state.compareAndSet(current, claim)
     }
 
+    internal val isReceiving: Boolean get() = _state.value.inboundSnapshot() != null
+
+    internal suspend fun cancelInbound(): Boolean = inboundLock.withLock {
+        applyInbound(ReceiveEvent.ReceiverCancelled)
+    }
+
     fun onCancel() {
-        if (_state.value.inboundSnapshot() != null) {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { handleInbound(ReceiveEvent.ReceiverCancelled) }
+        if (isReceiving) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { cancelInbound() }
             return
         }
         activeJob?.cancel()
         activeJob = null
         _state.update { current ->
-            if (current is PeerTransferState.ActiveOutbound) cancelledFromActive(current) else current
+            val active = (current as? PeerTransferState.Reconnecting)?.snapshotBeforeDrop ?: current
+            if (active is PeerTransferState.ActiveOutbound) cancelledFromActive(active) else current
         }
     }
 
@@ -311,7 +319,32 @@ class PeerTransferEngine(
         if (event is ReceiveEvent.Started) applied else !receiverCancelled
     }
 
+    internal suspend fun receivedFileCount(reconnect: Boolean = false, attemptId: Long? = null): Int? = inboundLock
+        .withLock {
+            if (receiverCancelled) throw ReceiverCancelledException()
+            val state = _state.value
+            val active = state.inboundSnapshot() ?: return@withLock null
+            if (!reconnect && state is PeerTransferState.Reconnecting) return@withLock null
+            val upload = inboundUpload
+            if (reconnect && upload != null && (attemptId == null || attemptId != upload.id)) return@withLock null
+            // A reconnect can overtake its upload on a separate socket.
+            if (reconnect && attemptId != null) {
+                val maxAttempts = minOf(active.totalFiles.toLong(), active.perFile.size + 1L) * (MAX_FILE_RESTARTS + 1)
+                if (retiredUploads.add(attemptId) && retiredUploads.size > maxAttempts) {
+                    applyInbound(ReceiveEvent.TimedOut)
+                    return@withLock null
+                }
+            }
+            if (reconnect && upload != null) {
+                upload.owner.cancel(UploadAborted(receiverCancelled = false))
+                inboundUpload = null
+                applyInbound(ReceiveEvent.ConnectionLost)
+            }
+            active.perFile.count { it is PerFileStatus.Done }
+        }
+
     internal inner class UploadAttempt(
+        val id: Long?,
         val owner: Job,
         val saveLocation: String?,
     ) {
@@ -343,11 +376,13 @@ class PeerTransferEngine(
 
     internal suspend fun <T> receiveUpload(
         start: ReceiveEvent.Progress,
+        attemptId: Long? = null,
         write: suspend (UploadAttempt) -> T,
     ): T = coroutineScope {
         val attempt = inboundLock.withLock {
             val active = _state.value.inboundSnapshot() ?: throw UploadAborted(receiverCancelled)
-            val attempt = UploadAttempt(coroutineContext.job, active.saveLocation)
+            if (attemptId != null && attemptId in retiredUploads) throw UploadAborted(receiverCancelled = false)
+            val attempt = UploadAttempt(attemptId, coroutineContext.job, active.saveLocation)
             inboundUpload?.owner?.cancel(UploadAborted(receiverCancelled = false))
             inboundUpload = attempt
             applyInbound(start)
@@ -401,7 +436,7 @@ class PeerTransferEngine(
                 perFile = emptyList(),
             )
             active == null -> return false
-            else -> active.receive(event)
+            else -> active.receive(event, reconnectionTimeout)
         }
         if (!_state.compareAndSet(current, next)) return false
         if (next !is PeerTransferState.ActiveInbound || event is ReceiveEvent.Started) awaitingForeground = false
@@ -411,6 +446,7 @@ class PeerTransferEngine(
         }
         if (event == ReceiveEvent.ReceiverCancelled) receiverCancelled = true
         if (event is ReceiveEvent.Started || next.inboundSnapshot() == null) {
+            retiredUploads.clear()
             val obsolete = inboundUpload
             inboundUpload = null
             obsolete?.owner?.cancel(UploadAborted(receiverCancelled))
@@ -460,76 +496,6 @@ class PeerTransferEngine(
         is PeerTransferState.ActiveInbound -> this
         is PeerTransferState.Reconnecting -> snapshotBeforeDrop as? PeerTransferState.ActiveInbound
         else -> null
-    }
-
-    private fun PeerTransferState.ActiveInbound.receive(event: ReceiveEvent): PeerTransferState {
-        val pending = perFile.lastOrNull() as? PerFileStatus.InProgress
-        val finished = if (pending == null) perFile else perFile.dropLast(1)
-        val completedBytes = receivedBytes - (pending?.bytesDone ?: 0L)
-
-        fun withInterruptedFile(reason: FailureReason) = if (pending == null) {
-            finished
-        } else {
-            finished + PerFileStatus.Failed(pending.name, pending.size, reason)
-        }
-
-        return when (event) {
-            is ReceiveEvent.Started, is ReceiveEvent.MovedToPhotos -> this
-            is ReceiveEvent.Progress -> copy(
-                currentFile = event.name,
-                currentIndex = finished.size.coerceAtMost(totalFiles - 1),
-                receivedBytes = completedBytes + event.receivedBytes,
-                bytesPerSec = event.bytesPerSec,
-                perFile = finished + PerFileStatus.InProgress(event.name, event.totalBytes, event.receivedBytes),
-            )
-            is ReceiveEvent.FileCompleted -> copy(
-                currentIndex = (finished.size + 1).coerceAtMost(totalFiles - 1),
-                receivedBytes = completedBytes + event.bytes,
-                perFile = finished + event.file,
-            )
-            ReceiveEvent.ReceiverCancelled -> PeerTransferState.Received(
-                received = finished.count { it is PerFileStatus.Done },
-                total = totalFiles,
-                perFile = withInterruptedFile(FailureReason.TransferCancelled),
-                partialReason = PartialOutcome.ReceiverCancelled,
-            )
-            is ReceiveEvent.BatchCompleted -> {
-                val received = minOf(totalFiles, finished.count { it is PerFileStatus.Done })
-                val missing = totalFiles - received
-                val reason = when {
-                    event.senderCancelled -> PartialOutcome.SenderCancelled
-                    event.received != received -> PartialOutcome.ConnectionLost
-                    missing <= 0 -> null
-                    finished.any { it is PerFileStatus.Failed && it.reason == FailureReason.CancelledByUser } ->
-                        PartialOutcome.ReceiverCancelled
-                    finished.any { it is PerFileStatus.Failed && it.reason is FailureReason.ReceiverWriteFailed } ->
-                        PartialOutcome.ReceiverWriteFailed
-                    else -> PartialOutcome.FilesUnreadable(missing)
-                }
-                val rows = if (event.senderCancelled) withInterruptedFile(FailureReason.TransferCancelled) else finished
-                PeerTransferState.Received(received, totalFiles, rows, reason)
-            }
-            is ReceiveEvent.Failed -> copy(
-                receivedBytes = completedBytes,
-                perFile = finished + PerFileStatus.Failed(event.file, pending?.size, event.reason),
-            )
-            ReceiveEvent.ConnectionLost -> PeerTransferState.Reconnecting(
-                direction = Direction.Inbound,
-                remainingSeconds = reconnectionTimeout.inWholeSeconds.toInt().coerceAtLeast(1),
-                snapshotBeforeDrop = this,
-            )
-            ReceiveEvent.ReceiverSuspended, ReceiveEvent.TimedOut -> {
-                val suspended = event == ReceiveEvent.ReceiverSuspended
-                val reason = if (suspended) TransferErrorReason.ReceiverSuspended else TransferErrorReason.NetworkLost
-                val failed = if (suspended) FailureReason.ReceiverSuspended else FailureReason.NetworkLost
-                PeerTransferState.Error(
-                    reason = reason,
-                    direction = Direction.Inbound,
-                    sent = finished.count { it is PerFileStatus.Done },
-                    perFile = withInterruptedFile(failed),
-                )
-            }
-        }
     }
 }
 

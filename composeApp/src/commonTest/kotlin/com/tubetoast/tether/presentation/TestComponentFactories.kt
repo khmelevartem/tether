@@ -16,6 +16,7 @@ import com.tubetoast.tether.presentation.peercard.receivedCopy
 import com.tubetoast.tether.presentation.transfer.PeerTransferComponent
 import com.tubetoast.tether.protocol.DeviceType
 import com.tubetoast.tether.protocol.PeerIdentity
+import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.FakeFilePicker
 import com.tubetoast.tether.transfer.InboundUpdates
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
@@ -35,6 +36,7 @@ internal fun fakePeerTransferComponentFactory(
     onShowDetails: (PeerIdentity) -> Unit = {},
     onEngineCreated: (PeerTransferEngine) -> Unit = {},
     receivedFiles: ReceivedFiles = ReceivedFiles { null },
+    batchSenderFactory: () -> BatchSender = fakeBatchSender(),
 ): (ComponentContext, LifecycleRegistry, Peer, (PeerTransferComponent) -> Unit) -> PeerTransferComponent =
     { childCtx, childLifecycle, peer, onPeerChosen ->
         val wrappedLifecycle = object : LifecycleRegistry by childLifecycle {
@@ -46,7 +48,7 @@ internal fun fakePeerTransferComponentFactory(
         val engine = PeerTransferEngine(
             peer = peer.id,
             inboundUpdates = InboundUpdates(),
-            batchSenderFactory = fakeBatchSender(),
+            batchSenderFactory = batchSenderFactory,
             scope = coroutineScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
         )

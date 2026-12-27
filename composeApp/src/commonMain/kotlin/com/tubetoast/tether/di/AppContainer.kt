@@ -30,11 +30,9 @@ import com.tubetoast.tether.security.DeviceKeyPair
 import com.tubetoast.tether.security.TrustedDeviceStore
 import com.tubetoast.tether.transfer.AutoSendDispatcher
 import com.tubetoast.tether.transfer.BatchSender
-import com.tubetoast.tether.transfer.ConnectionMonitor
 import com.tubetoast.tether.transfer.DefaultTransferActivityTracker
 import com.tubetoast.tether.transfer.FilePicker
 import com.tubetoast.tether.transfer.InboundUpdates
-import com.tubetoast.tether.transfer.NoOpConnectionMonitor
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PendingFilesRepository
@@ -80,18 +78,15 @@ abstract class AppContainer {
     abstract val filePicker: FilePicker
     abstract val saveLocationPicker: SaveLocationPicker?
 
-    open val connectionMonitor: ConnectionMonitor = NoOpConnectionMonitor
-
-    open val peerFileSender: PeerFileSender by lazy { PeerFileSender(fileClient, discoveredDevicesStore) }
-
     // Factory: BatchSender holds per-transfer state — one instance per concurrent peer transfer.
     open val batchSenderFactory: (PeerIdentity) -> BatchSender by lazy {
         { peer ->
+            val sender = PeerFileSender(peer, fileClient, discoveredDevicesStore)
             BatchSender(
-                begin = { files, bytes -> peerFileSender.begin(peer, files, bytes) },
-                end = { sent, cancelled -> peerFileSender.end(peer, sent, cancelled) },
-                sendOne = { source, onProgress -> peerFileSender.send(peer, source, onProgress) },
-                connectionMonitor = connectionMonitor,
+                beginTransfer = sender::beginTransfer,
+                endTransfer = sender::endTransfer,
+                sendOne = sender::send,
+                connectionMonitor = sender,
                 tracker = transferActivityTracker,
             )
         }

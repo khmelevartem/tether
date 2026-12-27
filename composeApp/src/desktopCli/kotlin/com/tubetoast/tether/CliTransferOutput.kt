@@ -14,6 +14,8 @@ class CliTransferOutput(
     private val senders = mutableMapOf<PeerIdentity, String>()
     private var progressOpen = false
 
+    fun senderName(peer: PeerIdentity): String = senders[peer] ?: nameFor(peer.id) ?: peer.id
+
     @Synchronized
     fun progress(text: String) {
         if (text == "\n" && !progressOpen) return

@@ -15,6 +15,7 @@ import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
 import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.ReceiveEvent
+import com.tubetoast.tether.transfer.ReceiverCancelledException
 import com.tubetoast.tether.transfer.TransferActivityTracker
 import com.tubetoast.tether.transfer.UploadAborted
 import io.ktor.http.HttpStatusCode
@@ -45,6 +46,8 @@ import ru.pocketbyte.kydra.log.wrapper.withTag
 import kotlin.time.TimeSource
 
 internal const val FINGERPRINT_HEADER = "X-Tether-Fingerprint"
+internal const val RECEIVER_HEADER = "X-Tether-Receiver"
+internal const val UPLOAD_HEADER = "X-Tether-Upload"
 private val fingerprintPattern = Regex("[0-9a-f]{64}")
 internal const val UPLOAD_BUFFER_SIZE = 64 * 1024
 
@@ -187,6 +190,48 @@ internal fun Application.installFileServerRoutes(
             log.info { "transfer-begin from $fingerprint — $files files, $bytes bytes" }
             call.respond(HttpStatusCode.OK)
         }
+        post("/transfer-status") {
+            val fingerprint = call.request.headers[FINGERPRINT_HEADER]
+            val attemptId = call.request.headers[UPLOAD_HEADER]
+            val reconnect = (call.request.queryParameters["reconnect"] ?: "false").toBooleanStrictOrNull()
+            if (fingerprint == null ||
+                !fingerprintPattern.matches(fingerprint) ||
+                reconnect == null ||
+                (attemptId != null && attemptId.toLongOrNull() == null)
+            ) {
+                log.warn { "rejected invalid transfer-status" }
+                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_transfer_status"))
+                return@post
+            }
+            if (reconnect) {
+                val ownFingerprint = deviceIdentityStore?.fingerprint()
+                if (ownFingerprint == null || call.request.headers[RECEIVER_HEADER] != ownFingerprint) {
+                    log.warn { "rejected reconnect addressed to another receiver" }
+                    call.respond(HttpStatusCode.NoContent)
+                    return@post
+                }
+                call.response.headers.append(FINGERPRINT_HEADER, ownFingerprint)
+            }
+            val receiver = registry?.existingEngine(PeerIdentity(fingerprint))
+            if (receiver == null) {
+                call.respond(HttpStatusCode.NoContent)
+                return@post
+            }
+            val received = try {
+                receiver.receivedFileCount(reconnect, attemptId?.toLong())
+            } catch (_: ReceiverCancelledException) {
+                log.info { "receiver cancelled transfer from $fingerprint" }
+                call.respond(HttpStatusCode.Conflict, mapOf("error" to "receiver_cancelled"))
+                return@post
+            }
+            if (received == null) {
+                log.warn { "interrupted transfer from $fingerprint" }
+                call.respond(HttpStatusCode.RequestTimeout, mapOf("error" to "transfer_expired"))
+            } else {
+                log.debug { "transfer-status from $fingerprint — $received files, reconnect=$reconnect" }
+                call.respond(HttpStatusCode.OK, mapOf("received" to received))
+            }
+        }
         post("/transfer-end") {
             val fingerprint = call.request.headers[FINGERPRINT_HEADER]
             val sent = call.request.queryParameters["sentFiles"]?.toIntOrNull()
@@ -211,6 +256,12 @@ internal fun Application.installFileServerRoutes(
         }
         post("/upload") {
             val fingerprint = call.request.headers[FINGERPRINT_HEADER]
+            val attemptId = call.request.headers[UPLOAD_HEADER]
+            if (attemptId != null && attemptId.toLongOrNull() == null) {
+                log.warn { "rejected invalid upload id" }
+                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_upload_id"))
+                return@post
+            }
             if (fingerprint != null && !fingerprintPattern.matches(fingerprint)) {
                 log.warn { "rejected invalid upload fingerprint" }
                 call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_fingerprint"))
@@ -297,7 +348,7 @@ internal fun Application.installFileServerRoutes(
 
             try {
                 val start = ReceiveEvent.Progress(relativePath, 0L, expected)
-                val path = receiver?.receiveUpload(start, ::upload) ?: upload(null)
+                val path = receiver?.receiveUpload(start, attemptId?.toLong(), ::upload) ?: upload(null)
                 call.respond(HttpStatusCode.OK, mapOf("savedPath" to path))
             } catch (e: UploadAborted) {
                 if (e.receiverCancelled) {

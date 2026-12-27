@@ -16,14 +16,17 @@ import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.tubetoast.tether.R
 import com.tubetoast.tether.di.AppContainerProvider
-import com.tubetoast.tether.discovery.MdnsDiscovery
-import com.tubetoast.tether.transfer.AndroidReceiptNotifications
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.error
 import ru.pocketbyte.kydra.log.info
@@ -38,14 +41,7 @@ internal const val ACTION_STOP = "com.tubetoast.tether.action.STOP"
 
 class TetherForegroundService : LifecycleService() {
     private var receipts: Job? = null
-
-    // The "running" prefix marks these as the started, attached instances —
-    // distinct from the "candidate" locals fetched from the container before start().
-    // @Volatile: written from IO coroutine (lifecycleScope.launch(Dispatchers.IO)),
-    // read from main thread in onStartCommand / onDestroy.
-    @Volatile private var runningFileServer: FileServer? = null
-
-    @Volatile private var runningMdnsDiscovery: MdnsDiscovery? = null
+    private var backend: Job? = null
 
     // Binder returned from onBind so MainActivity can check if the service is running
     // via bindService(intent, connection, flags=0) without BIND_AUTO_CREATE.
@@ -56,43 +52,52 @@ class TetherForegroundService : LifecycleService() {
         if (!startForegroundCompat()) return
 
         val container = (application as AppContainerProvider).container
-        val notifications = AndroidReceiptNotifications(application)
-        receipts = container.receiptNotifications.start { notifications.post(it) }
-        val fileServer = container.fileServer
-        val mdnsDiscovery = container.mdnsDiscovery
-
-        lifecycleScope.launch(Dispatchers.IO) {
-            container.nameStore.init()
-            val deviceName = container.nameStore.name.first()
-
-            val port = try {
-                fileServer.start()
-            } catch (e: CancellationException) {
-                // Coroutine cancelled (e.g. user pressed Stop before server finished starting).
-                // Ensure the partially-started engine doesn't leak.
-                runCatching { fileServer.stop() }
-                throw e
-            } catch (e: Exception) {
-                log.error { e withMessage "FileServer failed to start" }
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return@launch
-            }
-            runningFileServer = fileServer
-            log.info { "FileServer started on port $port" }
-
-            try {
-                mdnsDiscovery.start(deviceName, port)
-                container.nameRepublisher.start(lifecycleScope)
-                container.rendezvousAnnouncer.start(lifecycleScope)
-                runningMdnsDiscovery = mdnsDiscovery
-                log.info { "mDNS started: name=$deviceName port=$port" }
-            } catch (e: Exception) {
-                log.error { e withMessage "mDNS failed to start" }
-                fileServer.stop()
-                runningFileServer = null
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+        receipts = container.receiptNotifications.start { container.postReceipt(it) }
+        backend = lifecycleScope.launch(Dispatchers.IO) {
+            // A replacement service must wait for the previous one to release the shared server.
+            container.foregroundBackendLock.withLock {
+                val fileServer = container.fileServer
+                val mdnsDiscovery = container.mdnsDiscovery
+                try {
+                    container.nameStore.init()
+                    ensureActive()
+                    val deviceName = container.nameStore.name.first()
+                    val port = fileServer.start()
+                    ensureActive()
+                    log.info { "FileServer started on port $port" }
+                    mdnsDiscovery.start(deviceName, port)
+                    ensureActive()
+                    log.info { "mDNS started: name=$deviceName port=$port" }
+                    supervisorScope {
+                        container.nameRepublisher.start(this)
+                        container.rendezvousAnnouncer.start(this)
+                        awaitCancellation()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ensureActive()
+                    log.error { e withMessage "Foreground backend failed to start" }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                } finally {
+                    withContext(NonCancellable) {
+                        container.nameRepublisher.stop()
+                        container.rendezvousAnnouncer.stop()
+                        try {
+                            mdnsDiscovery.stop()
+                            log.info { "mDNS stopped" }
+                        } catch (e: Exception) {
+                            log.warn { "mDNS stop failed: ${e.message}" }
+                        }
+                        try {
+                            fileServer.stop()
+                            log.info { "FileServer stopped" }
+                        } catch (e: Exception) {
+                            log.warn { "FileServer stop failed: ${e.message}" }
+                        }
+                    }
+                }
             }
         }
     }
@@ -114,30 +119,9 @@ class TetherForegroundService : LifecycleService() {
     }
 
     override fun onDestroy() {
-        val container = (application as AppContainerProvider).container
-        container.transferActivityTracker.releaseAll()
-        container.nameRepublisher.stop()
-        container.rendezvousAnnouncer.stop()
-        runningMdnsDiscovery?.let { mdnsDiscovery ->
-            try {
-                // lifecycleScope is already cancelled by onDestroy; runBlocking for brief teardown.
-                runBlocking { mdnsDiscovery.stop() }
-                log.info { "mDNS stopped" }
-            } catch (e: Exception) {
-                log.warn { "mDNS stop failed: ${e.message}" }
-            }
-        }
-        runningFileServer?.let { fileServer ->
-            try {
-                fileServer.stop()
-                log.info { "FileServer stopped" }
-            } catch (e: Exception) {
-                log.warn { "FileServer stop failed: ${e.message}" }
-            }
-        }
+        backend?.cancel()
         receipts?.cancel()
-        runningMdnsDiscovery = null
-        runningFileServer = null
+        (application as AppContainerProvider).container.transferActivityTracker.releaseAll()
         super.onDestroy()
     }
 

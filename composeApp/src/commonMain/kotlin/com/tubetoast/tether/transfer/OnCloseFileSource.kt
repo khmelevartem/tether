@@ -2,24 +2,26 @@
 
 package com.tubetoast.tether.transfer
 
-import kotlin.concurrent.atomics.AtomicBoolean
+import io.ktor.utils.io.ByteReadChannel
+import kotlin.concurrent.atomics.AtomicReference
 
-/**
- * Delegates all [FileSource] operations to [inner]; calls [onLastClose] exactly once on the first
- * [close] invocation, regardless of how many times [close] is called. Thread-safe.
- */
 internal class OnCloseFileSource(
     private val inner: FileSource,
-    private val onLastClose: () -> Unit,
+    private val acquire: () -> () -> Unit,
 ) : FileSource by inner {
-    private val closed = AtomicBoolean(false)
+    private val release = AtomicReference<(() -> Unit)?>(null)
+
+    override suspend fun openReadChannel(): ByteReadChannel {
+        if (release.load() == null) release.store(acquire())
+        return inner.openReadChannel()
+    }
 
     override fun close() {
-        if (!closed.compareAndSet(expectedValue = false, newValue = true)) return
+        val finish = release.exchange(null) ?: return
         try {
             inner.close()
         } finally {
-            onLastClose()
+            finish()
         }
     }
 }
