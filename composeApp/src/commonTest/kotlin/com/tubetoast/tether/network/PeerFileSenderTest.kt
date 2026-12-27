@@ -7,7 +7,6 @@ import com.tubetoast.tether.transfer.BatchProgress
 import com.tubetoast.tether.transfer.BatchSender
 import com.tubetoast.tether.transfer.FakeFileSource
 import com.tubetoast.tether.transfer.FileSource
-import com.tubetoast.tether.transfer.PeerUnreachableException
 import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.transfer.TransferErrorReason
 import com.tubetoast.tether.transfer.UnreadableSourceException
@@ -32,6 +31,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PeerFileSenderTest {
@@ -41,6 +41,9 @@ class PeerFileSenderTest {
         received: Int,
         status: HttpStatusCode = HttpStatusCode.OK,
         sameAddress: Boolean = false,
+        offset: Long? = null,
+        uploads: MutableList<List<Byte>> = mutableListOf(),
+        progress: MutableList<BatchProgress.Sending> = mutableListOf(),
     ): Pair<BatchOutcome, List<HttpRequestData>> {
         val store = DiscoveredDevicesStore().also { it.upsert(device) }
         val requests = mutableListOf<HttpRequestData>()
@@ -53,7 +56,12 @@ class PeerFileSenderTest {
                     requests += request
                     (request.body as? OutgoingContent.ReadChannelContent)?.readFrom()?.let { channel ->
                         val buffer = ByteArray(8)
-                        while (!channel.isClosedForRead) channel.readAvailable(buffer)
+                        val bytes = mutableListOf<Byte>()
+                        while (!channel.isClosedForRead) {
+                            val n = channel.readAvailable(buffer)
+                            if (n > 0) bytes.addAll(buffer.take(n))
+                        }
+                        uploads.add(bytes)
                     }
                     if (request.url.parameters["name"] == "b" && requests.size == 3) {
                         store.clear()
@@ -74,6 +82,7 @@ class PeerFileSenderTest {
                             headersOf(
                                 HttpHeaders.ContentType to listOf("application/json"),
                                 FINGERPRINT_HEADER to listOf(fingerprint),
+                                OFFSET_HEADER to listOfNotNull(offset?.toString()),
                             ),
                         )
                     } else {
@@ -93,6 +102,7 @@ class PeerFileSenderTest {
         )
         val countdown = mutableListOf<Int>()
         val outcome = batch.run(listOf(FakeFileSource("a", 1), FakeFileSource("b", 2), FakeFileSource("c", 3))) {
+            if (it is BatchProgress.Sending) progress += it
             if (it is BatchProgress.Reconnecting) {
                 countdown += it.remainingSeconds
                 if (!sameAddress && it.remainingSeconds == 13) store.upsert(device.copy(port = 9091))
@@ -117,8 +127,43 @@ class PeerFileSenderTest {
         assertTrue(interruptedAttempt != null)
         assertEquals(interruptedAttempt, probe.headers[UPLOAD_HEADER])
         assertTrue(resumed.none { it.headers[UPLOAD_HEADER] == interruptedAttempt })
-        assertEquals("/transfer-end", requests.last().url.encodedPath)
+        if (outcome !is BatchOutcome.Failed) assertEquals("/transfer-end", requests.last().url.encodedPath)
         return outcome to requests
+    }
+
+    @Test
+    fun `the next upload starts at the retained byte and only sends the suffix`() = runTest {
+        val bodies = mutableListOf<List<Byte>>()
+        val progress = mutableListOf<BatchProgress.Sending>()
+        val (outcome, requests) = interruptedTransfer(1, offset = 1L, uploads = bodies, progress = progress)
+        assertEquals(BatchOutcome.AllSent, outcome)
+        val uploads = requests.filter { it.url.encodedPath == "/upload" }
+        assertEquals(uploads[1].headers[UPLOAD_HEADER], uploads[2].headers[RESUME_HEADER])
+        assertEquals("1", uploads[2].headers[OFFSET_HEADER])
+        assertEquals(1L, uploads[2].body.contentLength)
+        assertEquals(listOf<Byte>(1), bodies[2])
+        assertNull(uploads[3].headers[RESUME_HEADER])
+        assertNull(uploads[3].headers[OFFSET_HEADER])
+        assertEquals(listOf<Byte>(0, 1, 2), bodies[3])
+        val resumed = progress.last { it.currentFile == "b" }
+        assertEquals(2L, resumed.sentBytes)
+        assertEquals(1L, (resumed.perFile[1] as PerFileStatus.InProgress).bytesDone)
+        assertNull(resumed.bytesPerSec)
+        assertEquals(3L, progress.last().sentBytes)
+    }
+
+    @Test
+    fun `a checkpoint beyond the sent data stops the batch`() = runTest {
+        val (outcome, requests) = interruptedTransfer(1, offset = 3L)
+        assertEquals(BatchOutcome.Failed(TransferErrorReason.NetworkLost, 1), outcome)
+        assertEquals(listOf("a", "b"), requests.mapNotNull { it.url.parameters["name"] })
+    }
+
+    @Test
+    fun `a committed upload cannot also report a partial file`() = runTest {
+        val (outcome, requests) = interruptedTransfer(2, offset = 1L)
+        assertEquals(BatchOutcome.Failed(TransferErrorReason.NetworkLost, 1), outcome)
+        assertEquals(listOf("a", "b"), requests.mapNotNull { it.url.parameters["name"] })
     }
 
     @Test
@@ -213,7 +258,7 @@ class PeerFileSenderTest {
             PeerFileSender(device.toPeerIdentity(), FileClient(http, senderFingerprint = "ab".repeat(32)), store)
         var uploads = 0
         val batch = BatchSender(
-            sendOne = { _, _ -> uploads++ },
+            sendOne = { _, _, _ -> uploads++ },
             endTransfer = sender::endTransfer,
             connectionMonitor = sender,
             dispatcher = StandardTestDispatcher(testScheduler),
@@ -274,7 +319,7 @@ class PeerFileSenderTest {
         val client = clientWith(HttpStatusCode.OK, """{"savedPath":"/s"}""")
         val sender = PeerFileSender(device.toPeerIdentity(), client, store)
         val broken = object : FileSource by FakeFileSource("broken", 32L) {
-            override suspend fun openReadChannel() = ByteChannel().apply {
+            override suspend fun openReadChannel(offset: Long) = ByteChannel().apply {
                 cancel(
                     IllegalStateException("read failed"),
                 )
@@ -306,8 +351,8 @@ class PeerFileSenderTest {
             PeerFileSender(device.toPeerIdentity(), clientWith(HttpStatusCode.OK, """{"savedPath":"/s"}"""), store)
         val source = FakeFileSource(name = "file.txt", sizeBytes = 4L)
 
-        sender.send(source) { _, _ -> }
-
+        val batch = BatchSender(sender::send, sender, dispatcher = StandardTestDispatcher(testScheduler))
+        assertEquals(BatchOutcome.AllSent, batch.run(listOf(source)) {})
         assertTrue(source.closeCalled, "source.close() must be called after successful send")
     }
 
@@ -342,7 +387,7 @@ class PeerFileSenderTest {
     }
 
     @Test
-    fun `send throws PeerUnreachableException and still closes source on non-OK status`() = runTest {
+    fun `a rejected upload releases its source`() = runTest {
         val store = DiscoveredDevicesStore().also { it.upsert(device) }
         val sender = PeerFileSender(
             device.toPeerIdentity(),
@@ -351,9 +396,8 @@ class PeerFileSenderTest {
         )
         val source = FakeFileSource(name = "file.txt", sizeBytes = 4L)
 
-        assertFailsWith<PeerUnreachableException> {
-            sender.send(source) { _, _ -> }
-        }
+        val batch = BatchSender(sender::send, sender, dispatcher = StandardTestDispatcher(testScheduler))
+        assertEquals(BatchOutcome.Failed(TransferErrorReason.PeerUnreachable, 0), batch.run(listOf(source)) {})
         assertTrue(source.closeCalled, "source.close() must be called even when send fails")
     }
 

@@ -171,8 +171,8 @@ Triggered when the underlying connection drops without a graceful end (neither s
 - Animated searching indicator — semantically: we are searching for the peer again.
 - Copy: "Reconnecting to \<peer\>… (\<countdown\>s)".
 - Each disconnect starts a fresh 15-second countdown. If it expires, the card shows Error.
-- On reconnect, the sender skips files the receiver has already saved. It can [restart each unfinished file](../../../engineering/file-transfer-wire.md#cancellation-and-reconnect) from the beginning up to twice. When the transfer continues, the cards return to Active outbound and Active inbound automatically.
-- If the same file still needs another restart, the sender’s card shows the connection loss error with [Retry] enabled while the peer is online.
+- When the transfer continues, the cards return to Active outbound and Active inbound automatically. Progress includes the bytes the receiver kept and all previously saved files.
+- If the [automatic retry limit](../../../engineering/file-transfer-wire.md#cancellation-and-reconnect) is reached, the sender’s card shows the connection loss error with [Retry] enabled while the peer is online.
 - No user action required or available in this state (no Cancel — user cannot cancel a reconnecting transfer; they can wait or the system will timeout to Error).
 - Tap on the card body is inert. If a pending outbound exists, the tap is acknowledged via the pending-outbound banner's busy-peer variant — no card-state change, pending selection preserved verbatim. Once this state resolves (back to Active outbound/inbound, or forward to Error), pending-outbound tap semantics follow that successor state.
 
@@ -663,7 +663,7 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
 1. Transfer is in progress. Wi-Fi drops or peer becomes unreachable.
 2. PeerCard shows "Reconnecting to \<peer\>… (\<countdown\>s)".
 3. If the connection returns in time and the transfer can continue, the cards return to Active outbound and Active inbound automatically.
-4. If the countdown expires, the card shows Error. The sender also sees Error if the [automatic restart limit](#5-connection-paused--reconnecting) prevents another attempt.
+4. If the countdown expires, the card shows Error. The sender also sees Error if the [automatic retry limit](#5-connection-paused--reconnecting) prevents another attempt.
 5. Only the sender can tap [Retry] once the peer is reachable. The sender’s card returns to Active outbound.
 6. User taps [Dismiss × button] (on PeerCard error): card returns to Idle.
 
@@ -728,24 +728,11 @@ The **picker-mode chooser sheet** is a bottom-sheet modal overlaid on DeviceList
 
 ## Platform notes — Sleep and wake lock
 
-### Android
+Tether requests sleep prevention while sending or receiving. Normal sleep settings apply again when the last active transfer ends.
 
-- Receive-side runs in a foreground service which holds an existing wake-lock (see `docs/knowledge/android-fgs.md`). FGS also exempts the app from Doze; sockets survive screen-off.
-- Sender-side: covered by engineering verification under #304.
-
-### iOS
-
-- **Sleep prevention.** The OS auto-lock idle timer is suppressed during an active foreground transfer — the screen does not dim or lock while transferring.
-- **Foreground-only transport (separate constraint).** Manual lock (side button) and backgrounding end the session; iOS does not permit the transfer to continue. This is surfaced to the user via the persistent banner (see DeviceListScreen layout).
-
-### macOS
-
-- Active transfer (both send and receive) holds an OS sleep-prevention assertion for the duration. The assertion is released on completion, cancellation, or error. Lid-close (clamshell) sleep tears down sockets regardless; transfer ends on lid-close.
-
-### Desktop JVM
-
-- **Windows:** an OS "stay awake while busy" execution-state assertion is held during active transfer. The assertion is released on completion or cancellation.
-- **Linux:** sleep inhibition is requested via the standard inhibit interface. Reliable on systemd-based distributions; behavior on non-systemd setups is best-effort only.
+- **Android.** An incoming transfer can continue with the screen off.
+- **iOS.** Keep the screen awake during a foreground transfer. The persistent banner warns users to keep Tether open. After manual lock or backgrounding interrupts a receive, follow [Flow 9](#flow-9--ios-foreground-suspension-during-inbound-transfer).
+- **Desktop.** Sleep prevention is best-effort on Linux. Closing a MacBook lid can interrupt the transfer.
 
 ---
 
@@ -793,6 +780,6 @@ These are non-blocking unless noted. None gate the current implementation unless
 
 5. **Edit pending files.** When a pending outbound exists, a future enhancement is to allow adding/removing files from the pending selection before tapping a peer. Deferred — not in MVP scope.
 
-6. **Sender-side wake-lock parity (engineering).** Each platform holds the strongest sleep-prevention mechanism available for the duration of a transfer: Android — FGS covers receive-side, send-side adds screen-keep-on + partial wake-lock; iOS — auto-lock idle-timer suppression (foreground only); macOS — OS sleep-prevention assertion (both directions); Windows — execution-state assertion (send); Linux — inhibit interface (send; best-effort on non-systemd). Engineering verification and implementation tracking is owned by #304.
+6. **Sleep prevention while sending and receiving.** Verification across platforms belongs to [#304](https://github.com/khmelevartem/tether/issues/304).
 
-7. **Receiver-side per-file cancel.** Sender-side per-file cancel is in scope for MVP (× on Queued / In progress rows of TransferDetailsScreen). Receiver-side equivalent — letting the receiver skip an incoming file mid-batch — requires a protocol signal back to the sender ("skip this file, continue") and is out of MVP scope. The receiver still has the whole-transfer Cancel button on PeerCard and on TransferDetailsScreen.
+7. **Receiver-side per-file cancel.** Receivers can cancel the whole transfer. [Skipping a single incoming file](https://github.com/khmelevartem/tether/issues/225) is outside MVP scope.

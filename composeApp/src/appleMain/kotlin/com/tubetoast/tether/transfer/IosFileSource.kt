@@ -16,6 +16,7 @@ import kotlinx.cinterop.readBytes
 import kotlinx.cinterop.value
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
@@ -31,10 +32,14 @@ import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLFileSizeKey
 import platform.Foundation.NSUUID
+import platform.posix.SEEK_END
+import platform.posix.SEEK_SET
 import platform.posix.fclose
 import platform.posix.feof
 import platform.posix.fopen
 import platform.posix.fread
+import platform.posix.fseek
+import platform.posix.ftell
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.warn
 import ru.pocketbyte.kydra.log.wrapper.withTag
@@ -65,13 +70,13 @@ internal class IosFileSource(
     private var readerJob: Job? = null
     private var closed = false
 
-    override suspend fun openReadChannel(): ByteReadChannel {
+    override suspend fun openReadChannel(offset: Long): ByteReadChannel {
         closed = false
-        if (securityScoped) {
+        if (securityScoped && !accessStarted) {
             accessStarted = url.startAccessingSecurityScopedResource()
         }
         return try {
-            buildReadChannel()
+            buildReadChannel(offset)
         } catch (e: CancellationException) {
             throw e
         } catch (e: UnreadableSourceException) {
@@ -81,36 +86,46 @@ internal class IosFileSource(
         }
     }
 
-    private suspend fun buildReadChannel(): ByteReadChannel {
+    private suspend fun buildReadChannel(offset: Long): ByteReadChannel {
         val path = url.path
             ?: throw UnreadableSourceException(name, IllegalStateException("NSURL has no path: $url"))
-        val file = withContext(Dispatchers.IO) {
-            fopen(path, "rb") ?: throw UnreadableSourceException(name, IllegalStateException("fopen failed for $path"))
-        }
+        readerJob?.cancel()
         val channel = ByteChannel(autoFlush = true)
         val readerScope = CoroutineScope(currentCoroutineContext() + Dispatchers.IO)
-        readerJob = readerScope.launch {
-            try {
-                memScoped {
-                    val buf = allocArray<ByteVar>(READ_BUFFER_SIZE)
-                    while (true) {
-                        val n = fread(buf, 1u, READ_BUFFER_SIZE.toULong(), file).toInt()
-                        if (n > 0) channel.writeFully(buf.readBytes(n))
-                        if (n < READ_BUFFER_SIZE) {
-                            if (feof(file) != 0) break
-                            throw UnreadableSourceException(name, IllegalStateException("fread error for $path"))
+        withContext(Dispatchers.IO) {
+            val file = fopen(path, "rb") ?: throw UnreadableSourceException(name)
+            readerJob = readerScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    if (offset > 0 &&
+                        (
+                            fseek(file, 0L, SEEK_END) != 0 ||
+                                (sizeBytes != null && ftell(file) != sizeBytes) ||
+                                fseek(file, offset, SEEK_SET) != 0
+                        )
+                    ) {
+                        throw UnreadableSourceException(name)
+                    }
+                    memScoped {
+                        val buf = allocArray<ByteVar>(READ_BUFFER_SIZE)
+                        while (true) {
+                            val n = fread(buf, 1u, READ_BUFFER_SIZE.toULong(), file).toInt()
+                            if (n > 0) channel.writeFully(buf.readBytes(n))
+                            if (n < READ_BUFFER_SIZE) {
+                                if (feof(file) != 0) break
+                                throw UnreadableSourceException(name, IllegalStateException("fread error for $path"))
+                            }
                         }
                     }
+                    channel.flushAndClose()
+                } catch (e: CancellationException) {
+                    channel.cancel(e)
+                    throw e
+                } catch (e: Exception) {
+                    val cause = if (e is UnreadableSourceException) e else UnreadableSourceException(name, e)
+                    channel.cancel(cause)
+                } finally {
+                    fclose(file)
                 }
-                channel.flushAndClose()
-            } catch (e: CancellationException) {
-                channel.cancel(e)
-                throw e
-            } catch (e: Exception) {
-                val cause = if (e is UnreadableSourceException) e else UnreadableSourceException(name, e)
-                channel.cancel(cause)
-            } finally {
-                fclose(file)
             }
         }
         return channel
@@ -149,14 +164,6 @@ internal fun tempCopyFileSource(url: NSURL, relativePath: String, sizeBytes: Lon
         },
     )
 
-/**
- * A photo-picker result that materializes lazily: the heavy `loadFileRepresentation` export plus
- * temp move runs inside [openReadChannel], not at pick time — so the cost lands in the visible
- * "Sending" state rather than freezing the picker, and each read re-materializes a fresh temp so a
- * prior attempt's [close] (which deletes that temp) cannot break a retry. Holds [provider] strongly
- * for the source's lifetime; [sizeBytes] is unknown before materialization, so the transfer falls
- * back to chunked encoding.
- */
 internal class LazyPhotoFileSource(
     private val provider: NSItemProvider,
     private val typeId: String,
@@ -166,25 +173,19 @@ internal class LazyPhotoFileSource(
 
     override val materializesLazily: Boolean = true
 
-    // Unknown until the first openReadChannel materializes the file; PeerFileSender reads sizeBytes
-    // right after openReadChannel (same call, evaluated later), so the receiver still gets a
-    // Content-Length and progress can resolve. @Volatile: written on the send coroutine, read by
-    // BatchSender's progress coroutine.
     @Volatile
     private var materializedSize: Long? = null
     override val sizeBytes: Long? get() = materializedSize
 
     private var inner: IosFileSource? = null
 
-    override suspend fun openReadChannel(): ByteReadChannel {
-        // Drop a prior attempt's temp before re-materializing, so a re-open without an intervening
-        // close() cannot leak it (the caller normally closes per attempt, but don't depend on it).
-        inner?.close()
-        val tempUrl = materialize()
-        materializedSize = fileSizeOf(tempUrl)
-        return tempCopyFileSource(tempUrl, relativePath, sizeBytes = materializedSize)
-            .also { inner = it }
-            .openReadChannel()
+    override suspend fun openReadChannel(offset: Long): ByteReadChannel {
+        val source = inner ?: run {
+            val url = materialize()
+            materializedSize = fileSizeOf(url)
+            tempCopyFileSource(url, relativePath, sizeBytes = materializedSize).also { inner = it }
+        }
+        return source.openReadChannel(offset)
     }
 
     override fun close() {

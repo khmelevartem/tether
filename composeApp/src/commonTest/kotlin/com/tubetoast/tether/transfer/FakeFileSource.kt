@@ -11,9 +11,9 @@ internal class FakeFileSource(
 ) : FileSource {
     var closeCalled = false
 
-    override suspend fun openReadChannel(): ByteReadChannel {
+    override suspend fun openReadChannel(offset: Long): ByteReadChannel {
         throwOnOpen?.let { throw it }
-        return ByteReadChannel(ByteArray(sizeBytes?.toInt() ?: 0))
+        return ByteReadChannel(ByteArray(((sizeBytes ?: 0) - offset).toInt()) { (offset + it).toByte() })
     }
 
     override fun close() {

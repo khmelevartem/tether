@@ -154,6 +154,24 @@ class IosFileSourceTest {
     }
 
     @Test
+    fun `photo continuation reads the same export even when the original changes`() = runTest {
+        val dir = tempDirs.newDir()
+        val bytes = ByteArray(4096) { (it % 251).toByte() }
+        val path = writeTempFile(dir, "photo.txt", bytes)
+        val provider = NSItemProvider(contentsOfURL = NSURL.fileURLWithPath(path))
+        val type = provider.registeredTypeIdentifiers.filterIsInstance<String>().first()
+        val source = LazyPhotoFileSource(provider, type, "photo.txt")
+        try {
+            assertTrue(bytes.contentEquals(source.drain(bytes.size)))
+            NSFileManager.defaultManager.removeItemAtPath(path, error = null)
+            val suffix = source.drain(bytes.size, start = 1001L)
+            assertTrue(bytes.copyOfRange(1001, bytes.size).contentEquals(suffix))
+        } finally {
+            source.close()
+        }
+    }
+
+    @Test
     fun `lazy photo source surfaces load failure as UnreadableSourceException`() = runTest {
         val dir = tempDirs.newDir()
         val path = writeTempFile(dir, "photo.txt", ByteArray(8))
@@ -165,8 +183,8 @@ class IosFileSourceTest {
         source.close()
     }
 
-    private suspend fun FileSource.drain(size: Int): ByteArray {
-        val channel: ByteReadChannel = openReadChannel()
+    private suspend fun FileSource.drain(size: Int, start: Long = 0L): ByteArray {
+        val channel: ByteReadChannel = openReadChannel(start)
         val buffer = ByteArray(size)
         var offset = 0
         while (offset < size) {

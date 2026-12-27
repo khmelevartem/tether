@@ -2,7 +2,6 @@
 
 package com.tubetoast.tether.network
 
-import io.ktor.utils.io.ByteReadChannel
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
@@ -56,8 +55,7 @@ internal class PhotosUploadStorageDecorator(
     override fun resolveDestination(relativePath: String): UploadHandle =
         delegate.resolveDestination(relativePath)
 
-    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long =
-        delegate.writeBody(body, handle, onProgress)
+    override fun openSink(handle: UploadHandle): UploadSink = delegate.openSink(handle)
 
     override fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit) {
         delegate.commit(handle)

@@ -1,14 +1,42 @@
 package com.tubetoast.tether.transfer
 
+import io.ktor.utils.io.readRemaining
+import kotlinx.coroutines.test.runTest
+import kotlinx.io.readByteArray
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class FileSourceExtTest {
     @get:Rule
     val tmp = TemporaryFolder()
+
+    @Test
+    fun `a resumed file streams exactly the remaining bytes`() = runTest {
+        val file = tmp.newFile("resume.bin")
+        val bytes = ByteArray(10003) { (it % 251).toByte() }
+        file.writeBytes(bytes)
+        val source = file.toFileSources().single()
+        try {
+            val suffix = source.openReadChannel(4099L).readRemaining().readByteArray()
+            assertContentEquals(bytes.copyOfRange(4099, bytes.size), suffix)
+        } finally {
+            source.close()
+        }
+    }
+
+    @Test
+    fun `a changed source cannot be spliced into a partial file`() = runTest {
+        val file = tmp.newFile("changed.bin")
+        file.writeText("first")
+        val source = file.toFileSources().single()
+        file.writeText("second")
+        assertFailsWith<UnreadableSourceException> { source.openReadChannel(1L) }
+    }
 
     @Test
     fun `regular file produces single JvmPathFileSource`() {

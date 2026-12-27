@@ -31,7 +31,7 @@ class ReconnectionTest {
         val pauseOnFourth = Channel<Unit>(0)
 
         val sender = BatchSender(
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 sendCount++
                 when (sendCount) {
                     2 -> pauseOnSecond.receive()
@@ -76,7 +76,7 @@ class ReconnectionTest {
         val pause = Channel<Unit>(0)
 
         val sender = BatchSender(
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 sendCount++
                 if (sendCount == 2 || sendCount == 3) pause.receive()
                 onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
@@ -114,7 +114,7 @@ class ReconnectionTest {
         val pause = Channel<Unit>(0)
 
         val sender = BatchSender(
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 sendCount++
                 if (sendCount == 2 || sendCount == 3) pause.receive()
                 onProgress(src.sizeBytes ?: 0L, src.sizeBytes)

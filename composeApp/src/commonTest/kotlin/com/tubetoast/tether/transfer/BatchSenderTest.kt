@@ -27,10 +27,64 @@ class BatchSenderTest {
         names.map { FakeFileSource(it, 100L) }
 
     @Test
+    fun `repeated interruptions reuse one source and count retained bytes only once`() = runTest {
+        val offsets = mutableListOf<Long>()
+        val checkpoints = listOf(20L, 65L).iterator()
+        val monitor = object : ConnectionMonitor {
+            override val drops = NoOpConnectionMonitor.drops
+
+            override suspend fun awaitReconnect(sentFiles: Int) = TransferCheckpoint(sentFiles, checkpoints.next())
+        }
+        val file = FakeFileSource("partial", null)
+        val sender = BatchSender(
+            sendOne = { source, offset, progress ->
+                offsets.add(offset)
+                if (source === file) {
+                    assertFalse(file.closeCalled)
+                    progress(offset + 50L, null)
+                    if (offset < 65L) throw UploadInterruptedException("dropped")
+                } else {
+                    assertTrue(file.closeCalled)
+                }
+            },
+            connectionMonitor = monitor,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val bytes = mutableListOf<Long>()
+        val result = sender.run(listOf(file, FakeFileSource("next", 0L))) {
+            if (it is BatchProgress.Sending) bytes.add(it.sentBytes)
+        }
+        assertEquals(BatchOutcome.AllSent, result)
+        assertEquals(listOf(0L, 20L, 65L, 0L), offsets)
+        assertEquals(listOf(0L, 20L, 65L, 115L), bytes)
+    }
+
+    @Test
+    fun `a checkpoint within the file but beyond the sent bytes cannot skip input`() = runTest {
+        val monitor = object : ConnectionMonitor {
+            override val drops = NoOpConnectionMonitor.drops
+
+            override suspend fun awaitReconnect(sentFiles: Int) = TransferCheckpoint(sentFiles, 51L)
+        }
+        val file = FakeFileSource("partial", 100L)
+        val sender = BatchSender(
+            sendOne = { _, offset, progress ->
+                assertEquals(0L, offset)
+                progress(50L, 100L)
+                throw UploadInterruptedException("dropped")
+            },
+            connectionMonitor = monitor,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        assertEquals(BatchOutcome.Failed(TransferErrorReason.NetworkLost, 0), sender.run(listOf(file)) {})
+        assertTrue(file.closeCalled)
+    }
+
+    @Test
     fun `a reachable status endpoint cannot keep a permanently broken upload retrying forever`() = runTest {
         val attempts = mutableListOf<String>()
         val sender = BatchSender(
-            sendOne = { source, _ ->
+            sendOne = { source, _, _ ->
                 attempts.add(source.name)
                 check(attempts.size <= 4)
                 if (source.name == "broken") throw UploadInterruptedException("connection reset")
@@ -46,7 +100,7 @@ class BatchSenderTest {
     @Test
     fun `an interrupted upload times out without advancing the queue or sending an end`() = runTest {
         val sender = BatchSender(
-            sendOne = { source, _ ->
+            sendOne = { source, _, _ ->
                 check(source.name == "first")
                 throw UploadInterruptedException("socket closed")
             },
@@ -66,7 +120,7 @@ class BatchSenderTest {
     @Test
     fun `begin failure fails every row without uploading files or ending an unopened transfer`() = runTest {
         val sender = BatchSender(
-            sendOne = { _, _ -> error("no upload before begin") },
+            sendOne = { _, _, _ -> error("no upload before begin") },
             beginTransfer = { _, _ -> false },
             endTransfer = { _, _ -> error("no transfer to end") },
             connectionMonitor = FakeConnectionMonitor(),
@@ -83,7 +137,7 @@ class BatchSenderTest {
     fun `cancelling still finishes an unknown-size transfer with only confirmed files`() = runTest {
         val ends = mutableListOf<Pair<Int, Boolean>>()
         val sender = BatchSender(
-            sendOne = { source, _ -> if (source.name == "b") awaitCancellation() },
+            sendOne = { source, _, _ -> if (source.name == "b") awaitCancellation() },
             beginTransfer = { files, bytes ->
                 assertEquals(2, files)
                 assertNull(bytes)
@@ -107,7 +161,7 @@ class BatchSenderTest {
     fun `a failed end cannot override receiver cancellation`() = runTest {
         var ends = 0
         val sender = BatchSender(
-            sendOne = { source, _ -> if (source.name == "second") throw ReceiverCancelledException() },
+            sendOne = { source, _, _ -> if (source.name == "second") throw ReceiverCancelledException() },
             endTransfer = { sent, cancelled ->
                 ends++
                 assertEquals(1, sent)
@@ -126,7 +180,7 @@ class BatchSenderTest {
     fun `broken upload pipe stops the queue and reads cancellation from the end response`() = runTest {
         val sent = mutableListOf<String>()
         val sender = BatchSender(
-            sendOne = { source, _ ->
+            sendOne = { source, _, _ ->
                 sent.add(source.name)
                 throw UploadInterruptedException("broken pipe")
             },
@@ -143,12 +197,12 @@ class BatchSenderTest {
         assertEquals(listOf("a"), sent)
     }
 
-    private fun instantSend(): suspend (FileSource, (Long, Long?) -> Unit) -> Unit =
-        { src, onProgress -> onProgress(src.sizeBytes ?: 0L, src.sizeBytes) }
+    private fun instantSend(): suspend (FileSource, Long, (Long, Long?) -> Unit) -> Unit =
+        { src, _, onProgress -> onProgress(src.sizeBytes ?: 0L, src.sizeBytes) }
 
     private fun makeSender(
         monitor: FakeConnectionMonitor = FakeConnectionMonitor(),
-        sendOne: suspend (FileSource, (Long, Long?) -> Unit) -> Unit = instantSend(),
+        sendOne: suspend (FileSource, Long, (Long, Long?) -> Unit) -> Unit = instantSend(),
     ) = BatchSender(
         sendOne = sendOne,
         connectionMonitor = monitor,
@@ -183,7 +237,7 @@ class BatchSenderTest {
         val emitted = mutableListOf<BatchProgress>()
         val monitor = FakeConnectionMonitor()
         val sender = BatchSender(
-            sendOne = { _, _ -> pauseChannel.receive() },
+            sendOne = { _, _, _ -> pauseChannel.receive() },
             connectionMonitor = monitor,
             progressThrottle = 100.milliseconds,
             dispatcher = Dispatchers.Unconfined,
@@ -208,7 +262,7 @@ class BatchSenderTest {
     fun `unreadable file skips and rest succeed with FilesUnreadable partial reason`() = runTest {
         val emitted = mutableListOf<BatchProgress>()
         val sender = makeSender(
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 if (src.name == "b.txt") throw UnreadableSourceException("b.txt")
                 onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
             },
@@ -230,7 +284,7 @@ class BatchSenderTest {
     fun `ReceiverWriteFailed file is marked failed and batch continues`() = runTest {
         val emitted = mutableListOf<BatchProgress>()
         val sender = makeSender(
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 if (src.name == "b.txt") throw ReceiverWriteFailedException(507)
                 onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
             },
@@ -255,7 +309,7 @@ class BatchSenderTest {
         val monitor = FakeConnectionMonitor()
         var sendCallCount = 0
         val sender = BatchSender(
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 sendCallCount++
                 if (sendCallCount == 2) pauseChannel.receive()
                 onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
@@ -293,7 +347,7 @@ class BatchSenderTest {
         var sendCallCount = 0
         val sender = BatchSender(
             endTransfer = { _, _ -> error("a lost connection cannot close a transfer") },
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 sendCallCount++
                 if (sendCallCount == 2) pauseChannel.receive()
                 onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
@@ -343,7 +397,7 @@ class BatchSenderTest {
         val monitor = FakeConnectionMonitor()
         var sendCallCount = 0
         val sender = BatchSender(
-            sendOne = { _, onProgress ->
+            sendOne = { _, _, onProgress ->
                 sendCallCount++
                 if (sendCallCount == 1) pauseChannel.receive()
                 onProgress(100L, 100L)
@@ -382,7 +436,7 @@ class BatchSenderTest {
         val monitor = FakeConnectionMonitor()
         var sendCallCount = 0
         val sender = BatchSender(
-            sendOne = { _, onProgress ->
+            sendOne = { _, _, onProgress ->
                 sendCallCount++
                 if (sendCallCount == 1) pauseChannel.receive()
                 onProgress(100L, 100L)
@@ -425,7 +479,7 @@ class BatchSenderTest {
     fun `running with subset only calls sendOne for those files`() = runTest {
         val called = mutableListOf<String>()
         val sender = BatchSender(
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 called.add(src.name)
                 onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
             },
@@ -442,7 +496,7 @@ class BatchSenderTest {
     fun `PeerUnreachable exception produces FailureReason PeerUnreachable per file`() = runTest {
         val emitted = mutableListOf<BatchProgress>()
         val sender = makeSender(
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 if (src.name == "b.txt") throw PeerUnreachableException()
                 onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
             },
@@ -462,7 +516,7 @@ class BatchSenderTest {
     fun `all files PeerUnreachable produces Failed PeerUnreachable`() = runTest {
         val emitted = mutableListOf<BatchProgress>()
         val sender = makeSender(
-            sendOne = { _, _ -> throw PeerUnreachableException() },
+            sendOne = { _, _, _ -> throw PeerUnreachableException() },
         )
 
         val outcome = sender.run(sources("a.txt", "b.txt")) { emitted.add(it) }
@@ -480,7 +534,7 @@ class BatchSenderTest {
     fun `all files ReceiverWriteFailed produces Failed ReceiverWriteFailed`() = runTest {
         val emitted = mutableListOf<BatchProgress>()
         val sender = makeSender(
-            sendOne = { _, _ -> throw ReceiverWriteFailedException(507) },
+            sendOne = { _, _, _ -> throw ReceiverWriteFailedException(507) },
         )
 
         val outcome = sender.run(sources("a.txt", "b.txt")) { emitted.add(it) }
@@ -499,7 +553,7 @@ class BatchSenderTest {
         val emitted = mutableListOf<BatchProgress>()
         var callCount = 0
         val sender = makeSender(
-            sendOne = { _, _ ->
+            sendOne = { _, _, _ ->
                 callCount++
                 if (callCount == 1) throw PeerUnreachableException() else throw ReceiverWriteFailedException(500)
             },
@@ -522,7 +576,7 @@ class BatchSenderTest {
         val emitted = mutableListOf<BatchProgress>()
         val monitor = FakeConnectionMonitor()
         val sender = BatchSender(
-            sendOne = { _, _ -> pauseChannel.receive() },
+            sendOne = { _, _, _ -> pauseChannel.receive() },
             connectionMonitor = monitor,
             progressThrottle = 100.milliseconds,
             dispatcher = Dispatchers.Unconfined,
@@ -562,7 +616,7 @@ class BatchSenderTest {
         val emitted = mutableListOf<BatchProgress>()
         val monitor = FakeConnectionMonitor()
         val sender = BatchSender(
-            sendOne = { _, _ -> gate.await() },
+            sendOne = { _, _, _ -> gate.await() },
             connectionMonitor = monitor,
             progressThrottle = 100.milliseconds,
             dispatcher = Dispatchers.Unconfined,
@@ -592,7 +646,7 @@ class BatchSenderTest {
         val emitted = mutableListOf<BatchProgress>()
         var sendOneCompleted = false
         val sender = BatchSender(
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
                 sendOneCompleted = true
             },
@@ -628,7 +682,7 @@ class BatchSenderTest {
         val emitted = mutableListOf<BatchProgress>()
         val monitor = FakeConnectionMonitor()
         val sender = BatchSender(
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 if (src.name != "file1.txt") pauseChannel.receive()
                 onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
             },
@@ -670,7 +724,7 @@ class BatchSenderTest {
         val gate = Channel<Unit>(0)
         val emitted = mutableListOf<BatchProgress>()
         val sender = BatchSender(
-            sendOne = { src, onProgress ->
+            sendOne = { src, _, onProgress ->
                 (src as LateSizeSource).materialize()
                 onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
                 gate.receive() // hold the file in-flight so a throttled progress emit can occur
@@ -702,7 +756,7 @@ class BatchSenderTest {
         val streamGate = Channel<Unit>(0)
         val emitted = mutableListOf<BatchProgress>()
         val sender = BatchSender(
-            sendOne = { _, onProgress ->
+            sendOne = { _, _, onProgress ->
                 materializeGate.receive() // the openReadChannel export gap
                 onProgress(50L, 100L) // first byte → streaming begins
                 streamGate.receive() // stay in-flight so a throttled progress emit lands
@@ -744,7 +798,7 @@ class BatchSenderTest {
         val sender = BatchSender(
             // Each file nests its own hold (as FileClient.send does), so the batch hold must bridge
             // the gaps — otherwise the count hits 0 between files and the foreground banner flickers.
-            sendOne = { _, onProgress -> tracker.withActiveTransfer { onProgress(100L, 100L) } },
+            sendOne = { _, _, onProgress -> tracker.withActiveTransfer { onProgress(100L, 100L) } },
             connectionMonitor = FakeConnectionMonitor(),
             progressThrottle = 100.milliseconds,
             dispatcher = Dispatchers.Unconfined,
@@ -770,7 +824,7 @@ class BatchSenderTest {
         val materializeGate = Channel<Unit>(0)
         val emitted = mutableListOf<BatchProgress>()
         val sender = BatchSender(
-            sendOne = { _, onProgress ->
+            sendOne = { _, _, onProgress ->
                 materializeGate.receive() // never released — cancel arrives during the export gap
                 onProgress(100L, 100L)
             },
@@ -815,7 +869,7 @@ class BatchSenderTest {
         val inner = FakeFileSource("a.txt", 100L)
         val confirmable = ConfirmableFileSource(inner) { confirmCount++ }
         val sender = makeSender(
-            sendOne = { _, _ -> throw UnreadableSourceException("a.txt") },
+            sendOne = { _, _, _ -> throw UnreadableSourceException("a.txt") },
         )
 
         sender.run(listOf(confirmable)) {}
@@ -830,7 +884,7 @@ class BatchSenderTest {
         val confirmable = ConfirmableFileSource(inner) { confirmCount++ }
         val pauseChannel = Channel<Unit>(0)
         val sender = BatchSender(
-            sendOne = { _, _ -> pauseChannel.receive() },
+            sendOne = { _, _, _ -> pauseChannel.receive() },
             connectionMonitor = FakeConnectionMonitor(),
             progressThrottle = 100.milliseconds,
             dispatcher = Dispatchers.Unconfined,
@@ -871,7 +925,9 @@ class BatchSenderTest {
             known = true
         }
 
-        override suspend fun openReadChannel(): ByteReadChannel = ByteReadChannel(ByteArray(realSize.toInt()))
+        override suspend fun openReadChannel(offset: Long): ByteReadChannel = ByteReadChannel(
+            ByteArray(realSize.toInt()),
+        )
 
         override fun close() = Unit
     }

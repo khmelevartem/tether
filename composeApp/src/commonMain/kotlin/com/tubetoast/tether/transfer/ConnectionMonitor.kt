@@ -4,9 +4,14 @@ import kotlinx.coroutines.flow.Flow
 
 data object ConnectionDrop
 
+data class TransferCheckpoint(
+    val received: Int,
+    val offset: Long = 0L,
+)
+
 interface ConnectionMonitor {
     val drops: Flow<ConnectionDrop>
 
-    /** Receiver's committed count, or null when the transfer cannot be resumed. */
-    suspend fun awaitReconnect(sentFiles: Int): Int?
+    /** Committed files and retained bytes of the next file, or null when the transfer cannot be resumed. */
+    suspend fun awaitReconnect(sentFiles: Int): TransferCheckpoint?
 }

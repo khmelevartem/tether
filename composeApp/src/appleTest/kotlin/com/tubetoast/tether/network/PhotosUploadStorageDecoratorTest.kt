@@ -55,7 +55,7 @@ class PhotosUploadStorageDecoratorTest {
 
     @Test
     fun commit_with_toggle_off_skips_save_and_keeps_file() = runTest {
-        val fakeStorage = FakeUploadStorage(bytesWritten = 42L)
+        val fakeStorage = FakeUploadStorage()
         var saveToGalleryCalled = false
         val deletedPaths = mutableListOf<String>()
         val decorator = PhotosUploadStorageDecorator(
@@ -70,7 +70,7 @@ class PhotosUploadStorageDecoratorTest {
         )
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
-        val result = decorator.writeBody(ByteReadChannel.Empty, handle)
+        val result = decorator.writeBody(ByteReadChannel(ByteArray(42)), handle)
         decorator.commit(handle)
         advanceUntilIdle()
 
@@ -84,7 +84,7 @@ class PhotosUploadStorageDecoratorTest {
 
     @Test
     fun commit_with_non_media_file_skips_save_and_keeps_file() = runTest {
-        val fakeStorage = FakeUploadStorage(bytesWritten = 7L)
+        val fakeStorage = FakeUploadStorage()
         val deletedPaths = mutableListOf<String>()
         val decorator = PhotosUploadStorageDecorator(
             delegate = fakeStorage,
@@ -95,7 +95,7 @@ class PhotosUploadStorageDecoratorTest {
         )
         val handle = UploadHandle(destination = "/tmp/doc.pdf", createdDirs = emptyList())
 
-        val result = decorator.writeBody(ByteReadChannel.Empty, handle)
+        val result = decorator.writeBody(ByteReadChannel(ByteArray(7)), handle)
         decorator.commit(handle)
         advanceUntilIdle()
 
@@ -142,12 +142,12 @@ class PhotosUploadStorageDecoratorTest {
     @Test
     fun authorized_status_triggers_save_and_deletes_source() = runTest {
         val fakeLibrary = FakePhotosLibrary(status = PhotosAuthStatus.Authorized, saveResult = true)
-        val fakeStorage = FakeUploadStorage(bytesWritten = 1L)
+        val fakeStorage = FakeUploadStorage()
         val deletedPaths = mutableListOf<String>()
         val decorator = makeDecoratorWithLibrary(fakeStorage, fakeLibrary, this, deletedPaths)
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
-        decorator.writeBody(ByteReadChannel.Empty, handle)
+        decorator.writeBody(ByteReadChannel(ByteArray(1)), handle)
         var moved = false
         decorator.commit(handle) {
             assertEquals(listOf(handle.destination), deletedPaths)
@@ -164,12 +164,12 @@ class PhotosUploadStorageDecoratorTest {
     @Test
     fun limited_status_triggers_save_not_prompt_and_deletes_source() = runTest {
         val fakeLibrary = FakePhotosLibrary(status = PhotosAuthStatus.Limited, saveResult = true)
-        val fakeStorage = FakeUploadStorage(bytesWritten = 1L)
+        val fakeStorage = FakeUploadStorage()
         val deletedPaths = mutableListOf<String>()
         val decorator = makeDecoratorWithLibrary(fakeStorage, fakeLibrary, this, deletedPaths)
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
-        decorator.writeBody(ByteReadChannel.Empty, handle)
+        decorator.writeBody(ByteReadChannel(ByteArray(1)), handle)
         decorator.commit(handle)
         advanceUntilIdle()
 
@@ -181,12 +181,12 @@ class PhotosUploadStorageDecoratorTest {
     @Test
     fun denied_status_skips_save_and_prompt_no_delete() = runTest {
         val fakeLibrary = FakePhotosLibrary(status = PhotosAuthStatus.Denied)
-        val fakeStorage = FakeUploadStorage(bytesWritten = 1L)
+        val fakeStorage = FakeUploadStorage()
         val deletedPaths = mutableListOf<String>()
         val decorator = makeDecoratorWithLibrary(fakeStorage, fakeLibrary, this, deletedPaths)
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
-        decorator.writeBody(ByteReadChannel.Empty, handle)
+        decorator.writeBody(ByteReadChannel(ByteArray(1)), handle)
         decorator.commit(handle)
         advanceUntilIdle()
 
@@ -198,12 +198,12 @@ class PhotosUploadStorageDecoratorTest {
     @Test
     fun restricted_status_skips_save_and_prompt_no_delete() = runTest {
         val fakeLibrary = FakePhotosLibrary(status = PhotosAuthStatus.Restricted)
-        val fakeStorage = FakeUploadStorage(bytesWritten = 1L)
+        val fakeStorage = FakeUploadStorage()
         val deletedPaths = mutableListOf<String>()
         val decorator = makeDecoratorWithLibrary(fakeStorage, fakeLibrary, this, deletedPaths)
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
-        decorator.writeBody(ByteReadChannel.Empty, handle)
+        decorator.writeBody(ByteReadChannel(ByteArray(1)), handle)
         decorator.commit(handle)
         advanceUntilIdle()
 
@@ -219,12 +219,12 @@ class PhotosUploadStorageDecoratorTest {
             promptResult = true,
             saveResult = true,
         )
-        val fakeStorage = FakeUploadStorage(bytesWritten = 1L)
+        val fakeStorage = FakeUploadStorage()
         val deletedPaths = mutableListOf<String>()
         val decorator = makeDecoratorWithLibrary(fakeStorage, fakeLibrary, this, deletedPaths)
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
-        decorator.writeBody(ByteReadChannel.Empty, handle)
+        decorator.writeBody(ByteReadChannel(ByteArray(1)), handle)
         decorator.commit(handle)
         advanceUntilIdle()
 
@@ -239,12 +239,12 @@ class PhotosUploadStorageDecoratorTest {
             status = PhotosAuthStatus.NotDetermined,
             promptResult = false,
         )
-        val fakeStorage = FakeUploadStorage(bytesWritten = 1L)
+        val fakeStorage = FakeUploadStorage()
         val deletedPaths = mutableListOf<String>()
         val decorator = makeDecoratorWithLibrary(fakeStorage, fakeLibrary, this, deletedPaths)
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
-        decorator.writeBody(ByteReadChannel.Empty, handle)
+        decorator.writeBody(ByteReadChannel(ByteArray(1)), handle)
         decorator.commit(handle)
         advanceUntilIdle()
 
@@ -256,8 +256,8 @@ class PhotosUploadStorageDecoratorTest {
     // --- file-always-remains invariant ---
 
     @Test
-    fun writeBody_returns_exactly_the_bytes_the_delegate_reports() = runTest {
-        val fakeStorage = FakeUploadStorage(bytesWritten = 1234L)
+    fun delegate_receives_the_entire_body() = runTest {
+        val fakeStorage = FakeUploadStorage()
         val decorator = PhotosUploadStorageDecorator(
             delegate = fakeStorage,
             saveToGallery = { true },
@@ -266,9 +266,10 @@ class PhotosUploadStorageDecoratorTest {
         )
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
-        val result = decorator.writeBody(ByteReadChannel.Empty, handle)
+        val result = decorator.writeBody(ByteReadChannel(ByteArray(1234)), handle)
 
         assertEquals(1234L, result)
+        assertEquals(result, fakeStorage.bytesWritten)
     }
 
     @Test
@@ -277,12 +278,12 @@ class PhotosUploadStorageDecoratorTest {
             status = PhotosAuthStatus.Authorized,
             saveResult = false,
         )
-        val fakeStorage = FakeUploadStorage(bytesWritten = 999L)
+        val fakeStorage = FakeUploadStorage()
         val deletedPaths = mutableListOf<String>()
         val decorator = makeDecoratorWithLibrary(fakeStorage, fakeLibrary, this, deletedPaths)
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
-        val result = decorator.writeBody(ByteReadChannel.Empty, handle)
+        val result = decorator.writeBody(ByteReadChannel(ByteArray(999)), handle)
         decorator.commit(handle)
         advanceUntilIdle()
 
@@ -302,12 +303,12 @@ class PhotosUploadStorageDecoratorTest {
                 throw RuntimeException("codec unsupported")
             }
         }
-        val fakeStorage = FakeUploadStorage(bytesWritten = 512L)
+        val fakeStorage = FakeUploadStorage()
         val deletedPaths = mutableListOf<String>()
         val decorator = makeDecoratorWithLibrary(fakeStorage, throwingLibrary, this, deletedPaths)
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
-        val result = decorator.writeBody(ByteReadChannel.Empty, handle)
+        val result = decorator.writeBody(ByteReadChannel(ByteArray(512)), handle)
         decorator.commit(handle)
         advanceUntilIdle()
 
@@ -323,11 +324,11 @@ class PhotosUploadStorageDecoratorTest {
     @Test
     fun aborted_upload_never_launches_photos_save() = runTest {
         val fakeLibrary = FakePhotosLibrary(status = PhotosAuthStatus.Authorized, saveResult = true)
-        val fakeStorage = FakeUploadStorage(bytesWritten = 10L)
+        val fakeStorage = FakeUploadStorage()
         val decorator = makeDecoratorWithLibrary(fakeStorage, fakeLibrary, this)
         val handle = UploadHandle(destination = "/tmp/photo.jpg", createdDirs = emptyList())
 
-        decorator.writeBody(ByteReadChannel.Empty, handle)
+        decorator.writeBody(ByteReadChannel(ByteArray(10)), handle)
         decorator.abort(handle)
         advanceUntilIdle()
 
@@ -354,13 +355,13 @@ class PhotosUploadStorageDecoratorTest {
                 return authGate.await()
             }
         }
-        val fakeStorage = FakeUploadStorage(bytesWritten = 1L)
+        val fakeStorage = FakeUploadStorage()
         val deletedPaths = mutableListOf<String>()
         val decorator = makeDecoratorWithLibrary(fakeStorage, suspendingLibrary, this, deletedPaths)
         val handle1 = UploadHandle(destination = "/tmp/photo1.jpg", createdDirs = emptyList())
         val handle2 = UploadHandle(destination = "/tmp/photo2.jpg", createdDirs = emptyList())
 
-        decorator.writeBody(ByteReadChannel.Empty, handle1)
+        decorator.writeBody(ByteReadChannel(ByteArray(1)), handle1)
         decorator.writeBody(ByteReadChannel.Empty, handle2)
         decorator.commit(handle1)
         decorator.commit(handle2)
@@ -433,12 +434,11 @@ private open class FakePhotosLibrary(
     }
 }
 
-private class FakeUploadStorage(
-    private val bytesWritten: Long = 0L,
-) : UploadStorage {
+private class FakeUploadStorage : UploadStorage {
     var ensureRootCalled = false
     var resolveDestinationCalled = false
-    var writeBodyCalled = false
+    var bytesWritten = 0L
+    val writeBodyCalled get() = bytesWritten > 0L
     var commitCalled = false
     var abortCalled = false
 
@@ -451,10 +451,7 @@ private class FakeUploadStorage(
         return UploadHandle(destination = "/fake/$relativePath", createdDirs = emptyList())
     }
 
-    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long {
-        writeBodyCalled = true
-        return bytesWritten
-    }
+    override fun openSink(handle: UploadHandle): UploadSink = UploadSink({ _, n -> bytesWritten += n }, {})
 
     override fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit) {
         commitCalled = true

@@ -11,7 +11,7 @@ A receiver, given a sequence of files belonging to one folder send, lands them o
 Each Tether request in a transfer carries the sender’s `X-Tether-Fingerprint` header (64 lowercase hexadecimal digits). This is an identity claim for attribution on the LAN. Authentication is a separate concern. Each sender has at most one transfer in flight per receiver, so different senders can transfer concurrently using only their fingerprints as keys.
 
 1. `POST /transfer-begin?totalFiles=N&totalBytes=B` declares a positive file count and a nonnegative byte total before the first upload. Omit `totalBytes` if any file size is unknown. Uploads start only after the receiver acknowledges the begin. If the receiver is already sending to that peer, it rejects the begin with `409 Conflict` and `{"error":"peer_busy"}`.
-2. `POST /upload?name=…` streams one file per request. A standalone upload without the header saves a file without attributing it to a transfer.
+2. `POST /upload?name=…` streams one file or its remaining bytes after a [reconnect](#cancellation-and-reconnect). A standalone upload without the fingerprint saves a complete file without attributing it to a transfer.
 3. `POST /transfer-end?sentFiles=N&cancelled=false` closes the transfer with the number of acknowledged uploads, including zero. A skipped file reduces this count. Cancelling the whole transfer sends `cancelled=true`. The receiver counts every committed file and flags a discrepancy with the acknowledged count as a connection loss.
 
 Begin and end have empty bodies and return `200 OK` on success. Missing or invalid control fields and malformed fingerprints return `400 Bad Request`.
@@ -28,7 +28,13 @@ Each upload attempt and its status requests share a random signed 64-bit integer
 
 When the peer disappears, the upload breaks or a status check fails while progress stalls, the sender has 15 seconds to reconnect. The sender prefers the current address from discovery. While discovery is resolving, it can probe the last address used by this batch. The reconnect request names the expected peer in `X-Tether-Receiver`. The receiver verifies that fingerprint before changing any state. The sender requires the matching `X-Tether-Fingerprint` response header and a valid commit count before restoring a missing peer.
 
-`POST /transfer-status?reconnect=true` invalidates the old write and reads the committed count under the same lock. If the count matches the sender’s acknowledged count, the sender restarts the interrupted file from byte zero, at most twice per file. A local read failure skips that file without reconnecting. One extra commit means only the acknowledgement was lost, so the sender advances to the next file. Any other count or an expired transfer stops the queue.
+`POST /transfer-status?reconnect=true` retires the matching attempt and returns the committed file count together with `X-Tether-Offset`, the number of bytes retained for the unfinished file. The old attempt can no longer write once the receiver reports this offset. The sender treats an absent offset as zero.
+
+- If the count matches the sender’s acknowledged count, the sender continues at the reported offset. It must fall between the starting offset of the interrupted attempt and the number of file bytes sent, within the known file size. The sender allows up to two automatic retries per file.
+- One extra commit with zero offset means only the acknowledgement was lost. The sender advances to the next file.
+- An inconsistent count or offset, an expired transfer or an exhausted retry limit stops the queue. A local read failure skips only the affected file.
+
+At a positive offset the sender supplies a fresh `X-Tether-Upload`, the retired attempt ID in `X-Tether-Resume` and the confirmed byte count in `X-Tether-Offset`. The receiver appends to the same open destination only if the peer, retired attempt, relative path, offset and full size (including unknown size) match. At zero the sender omits both resume headers and sends the full file. Cancellation or timeout discards the partial destination.
 
 ### Upload
 
@@ -36,13 +42,14 @@ The sender supplies, per request:
 
 - The **relative POSIX path** of the file inside the send, in the `name` query parameter. The value must be percent-encoded per RFC 3986. The receiver decodes `%XX` sequences before applying path safety checks; `+` is not treated as space on the receive path. For a flat single-file send this is the leaf name (`photo.jpg`); for a folder send it is the path within the chosen folder using `/` separators (`Vacation/2024/IMG_001.jpg`).
 - The **file bytes** as the raw request body (`application/octet-stream`), streamed — no buffering on either side.
-- `Content-Length` when the sender knows the size; absent for unbounded streams.
+- `Content-Length` equal to the remaining byte count when the sender knows the size. Omit it for streams of unknown size.
 
 The receiver responds:
 
 - `200 OK` with `{"savedPath": "<receiver path or content URI>"}` on success.
 - `400 Bad Request` with `{"error":"invalid_relative_path"}` when the `name` parameter is missing, empty, or rejected by [path sanitization](#path-sanitization).
-- `408 Request Timeout` with `{"error":"transfer_expired"}` when a tracked upload loses its transfer. A status check also returns this while the receiver awaits reconnect. If the reconnect request itself returns 408, the transfer has expired.
+- `400 Bad Request` with `{"error":"invalid_upload_resume"}` for malformed or incomplete resume headers or a total size exceeding the signed 64-bit range.
+- `408 Request Timeout` with `{"error":"transfer_expired"}` when a tracked upload loses its transfer or a resume request does not match the retained file. A regular status check also returns this while the receiver awaits reconnect.
 - `500 Internal Server Error` with `{"error":"<message>"}` on storage failure (disk full, canonical-realisation rejection, short write).
 
 The receiver does **not** accept a request without a usable `name`. Tether is pre-MVP, no compat surface — silent fallbacks here would only hide bugs.
@@ -117,5 +124,5 @@ For each, the reason it was rejected — short, because none was close.
 
 - Pre-flight negotiation of available space or a full file manifest.
 - The MediaStore-side shape of the storage seam on Android.
-- Resuming a partially written file from a byte offset.
+- Resuming a file after its transfer has ended.
 - The Ktor engine carrying these routes — owned by [`adr-network-stack.md`](adr/adr-network-stack.md). The contract above must remain expressible on every engine that ADR allows.

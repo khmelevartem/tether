@@ -33,7 +33,7 @@ See [roadmap.md](roadmap.md) for the full MVP cut.
 ### Later
 
 - Folder sync and multi-peer send for power users (probably paid — see [monetization.md](monetization.md)).
-- Resume after interrupted transfers.
+- [Resume a partial file after the transfer ends](roadmap.md#post-mvp).
 - Optional transfer over the internet for paired devices not on the same LAN.
 
 ## Non-Goals

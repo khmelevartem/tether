@@ -11,7 +11,7 @@ class HiddenFileFilterTest {
         override val relativePath = name
         override val sizeBytes: Long? = 0L
 
-        override suspend fun openReadChannel(): ByteReadChannel = ByteReadChannel(byteArrayOf())
+        override suspend fun openReadChannel(offset: Long): ByteReadChannel = ByteReadChannel(byteArrayOf())
 
         override fun close() = Unit
     }

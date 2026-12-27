@@ -54,8 +54,8 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 
 | Trigger | User-visible message | Retry available |
 |---|---|---|
-| Wi-Fi drops or the peer disappears mid-transfer | Both devices show a [reconnect countdown](ux-brief.md#flow-8--connection-lost-mid-transfer). On reconnect, the sender skips saved files and restarts the unfinished file from the beginning. | Automatic, up to twice per file |
-| The countdown expires or both automatic restarts fail | "Connection lost. Try again when you're back on Wi-Fi." | Sender only, once the peer is reachable |
+| Wi-Fi drops or the peer disappears mid-transfer | Both devices show a [reconnect countdown](ux-brief.md#flow-8--connection-lost-mid-transfer). The transfer continues from the first byte the receiver still needs. Files already saved stay in place. | [Automatic](../../../engineering/file-transfer-wire.md#cancellation-and-reconnect) |
+| The countdown expires or automatic retries run out | "Connection lost. Try again when you're back on Wi-Fi." | Sender only, once the peer is reachable |
 | The sender cannot reach the peer to start a transfer | "<peer> is no longer reachable. Try again." | Sender only, once the peer is reachable |
 | Single file unreadable on sender (I/O error, permission revoked) | "Couldn't read <filename>." | Yes — user can re-pick |
 | Receiver write fails (disk full, storage error) | "Couldn't save on <peer>. Free up space and try again." | Yes — user can free space on receiver, then retry |
@@ -90,7 +90,7 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 - **Send UI entry points:** the system Photos picker and the system Files picker, both available — user chooses which source per send. Folder picking is through the system Files picker. OS share sheet — mandatory equivalent entry point.
 - **Share-sheet send is a handoff, not a synchronous selection.** An iOS share extension is a separate process and cannot drop files into a running Tether in one step, so sharing into Tether does not land the user directly at the device list. The extension stages the shared files and surfaces a way back into Tether (opening it, or a tap-through notification); Tether ingests them on next foreground and presents them as a pending selection, from which the user continues to the device list. The "files already selected at the device list" flow above is the post-handoff end state. A selection consumed but not yet sent does not survive a cold relaunch — the originals stay in the source app, so the user re-shares.
 - **Foreground-active only.** iOS does not permit listening sockets, custom servers, or arbitrary local-network browsing in the background. Both sending and receiving require Tether to be in the foreground; screen lock interrupts an active transfer. This is an architectural limit of iOS, not a Tether bug. See [ios-background-networking.md](../../../knowledge/ios-background-networking.md) for the full constraint analysis and the asymmetric Post-MVP sender-only path.
-- **Receiver after suspension / screen lock.** When Tether returns to the foreground with an unfinished inbound transfer, the receiver waits up to 15 seconds for the sender to reconnect. A resend starts the interrupted file from the beginning. Fully saved files remain available. If the window expires, the receiver discards the incomplete file and asks the user to request a resend. An interrupted transfer produces no completion notification.
+- **Receiver after suspension / screen lock.** Returning to the foreground starts the [reconnect countdown](ux-brief.md#flow-9--ios-foreground-suspension-during-inbound-transfer) for each unfinished transfer. If it expires, the receiver discards the incomplete file, keeps saved files and asks the user to request a resend. An interrupted transfer produces no completion notification.
 - **Save location:** the app's `Tether/` folder, exposed as `On My iPhone → Tether/` in the system Files app.
 - **Open received files.** Open documents from Files and direct the user to Photos for media successfully moved there. A notification activates Tether to perform the same action.
 
@@ -108,7 +108,7 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 
 ## Not in this feature
 
-- **Resuming a file from the last byte received.** Post-MVP, see [roadmap.md](../../roadmap.md).
+- **Resuming a partial file after the transfer ends.** See the [Post-MVP roadmap](../../roadmap.md#post-mvp).
 - **iOS background sending or receiving.** Architecturally constrained by iOS; see [ios-background-networking.md](../../../knowledge/ios-background-networking.md). A sender-only URLSession-background path remains a conditional Post-MVP option.
 - **Pairing SAS dialog.** Owned by [pairing](../pairing/spec.md). File-transfer surface only appears after SAS confirmation.
 - **Permission prompts** (media permissions on Android, Local Network on iOS, etc.). Owned by [permissions strategy](../system/permissions/spec.md).

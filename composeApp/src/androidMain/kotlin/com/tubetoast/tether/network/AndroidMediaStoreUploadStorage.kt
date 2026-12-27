@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
-import io.ktor.utils.io.ByteReadChannel
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.error
 import ru.pocketbyte.kydra.log.info
@@ -46,8 +45,8 @@ internal class AndroidMediaStoreUploadStorage(
         )
     }
 
-    override suspend fun writeBody(body: ByteReadChannel, handle: UploadHandle, onProgress: OnWrite): Long =
-        handle.writeContentUri(body, onProgress, openOutput)
+    override fun openSink(handle: UploadHandle): UploadSink =
+        handle.openContentUri(openOutput)
 
     override fun commit(handle: UploadHandle, onMovedToPhotos: suspend () -> Unit) {
         val uri = Uri.parse(handle.destination)

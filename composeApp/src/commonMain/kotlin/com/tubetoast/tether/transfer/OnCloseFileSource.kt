@@ -11,9 +11,9 @@ internal class OnCloseFileSource(
 ) : FileSource by inner {
     private val release = AtomicReference<(() -> Unit)?>(null)
 
-    override suspend fun openReadChannel(): ByteReadChannel {
+    override suspend fun openReadChannel(offset: Long): ByteReadChannel {
         if (release.load() == null) release.store(acquire())
-        return inner.openReadChannel()
+        return inner.openReadChannel(offset)
     }
 
     override fun close() {

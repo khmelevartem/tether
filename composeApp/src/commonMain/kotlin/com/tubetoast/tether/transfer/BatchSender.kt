@@ -46,7 +46,7 @@ class PeerUnreachableException(
  * reconnection timeout, progress throttling. One instance per batch attempt.
  */
 class BatchSender(
-    private val sendOne: suspend (FileSource, onProgress: (Long, Long?) -> Unit) -> Unit,
+    private val sendOne: suspend (FileSource, offset: Long, onProgress: (Long, Long?) -> Unit) -> Unit,
     private val connectionMonitor: ConnectionMonitor,
     private val reconnectionTimeout: Duration = ReconnectionTimeout.DEFAULT,
     private val progressThrottle: Duration = 100.milliseconds,
@@ -100,7 +100,6 @@ class BatchSender(
         val perFile: MutableList<PerFileStatus> = sources
             .map { PerFileStatus.Queued(it.name, it.sizeBytes) }
             .toMutableList()
-        val restarts = IntArray(sources.size)
         var sentBytes = 0L
         var state = BatchState.Opening
 
@@ -116,119 +115,24 @@ class BatchSender(
                 emit(BatchProgress.Completed(outcome, failed))
                 return@withContext outcome
             }
-            var i = 0
-            while (i < sources.size) {
-                val src = sources[i]
-
-                if (skipPredicate(src)) {
-                    perFile[i] = PerFileStatus.Failed(
-                        src.name,
-                        src.sizeBytes,
-                        FailureReason.CancelledByUser,
-                        cancelledByUser = true,
-                    )
-                    i++
-                    continue
-                }
-
-                perFile[i] = PerFileStatus.InProgress(src.name, src.sizeBytes, 0L)
-
-                val rate = BytesPerSecondMovingAverage(timeSource = timeSource)
-                var bytesDone = 0L
-                var dropDetected = false
-                // Sources that materialize on read (iOS photos) show a "preparing" phase until the
-                // first byte flows, so the export gap is not mistaken for a stalled transfer.
-                var preparing = src.materializesLazily
-                var lastSending: BatchProgress.Sending =
-                    buildSending(i, sources, sentBytes, null, perFile, preparing)
-                emit(lastSending)
-
-                val fileGeneration: Long = ++currentGeneration
-                currentFileName = src.name
-                var capturedSendJob: Job? = null
-                val perFileFailure: FailureReason? = try {
-                    coroutineScope {
-                        val sendJob = launch {
-                            sendOne(src) { done, _ ->
-                                preparing = false
-                                val delta = done - bytesDone
-                                bytesDone = done
-                                sentBytes += delta
-                                rate.record(bytesDone)
-                                perFile[i] = PerFileStatus.InProgress(src.name, src.sizeBytes, bytesDone)
-                            }
-                        }
-                        capturedSendJob = sendJob
-                        currentSendJob = sendJob
-                        val progressJob = launch {
-                            while (true) {
-                                delay(progressThrottle)
-                                ensureActive()
-                                val st =
-                                    buildSending(i, sources, sentBytes, rate.valueOrNull(), perFile, preparing)
-                                lastSending = st
-                                emit(st)
-                            }
-                        }
-                        val dropJob = launch {
-                            connectionMonitor.drops.collect {
-                                dropDetected = true
-                                sendJob.cancel()
-                            }
-                        }
-                        sendJob.join()
-                        progressJob.cancel()
-                        dropJob.cancel()
-                    }
-                    val wasCancelled = cancelledGeneration == fileGeneration && capturedSendJob?.isCancelled == true
-                    if (wasCancelled) FailureReason.CancelledByUser else null
-                } catch (e: UnreadableSourceException) {
-                    FailureReason.Unreadable(e.sourceName)
-                } catch (e: ReceiverWriteFailedException) {
-                    FailureReason.ReceiverWriteFailed(e.httpStatus)
-                } catch (e: PeerUnreachableException) {
-                    FailureReason.PeerUnreachable
-                } catch (_: UploadInterruptedException) {
-                    dropDetected = true
-                    null
+            for ((i, src) in sources.withIndex()) {
+                val delivered = try {
+                    sendFile(i, sources, sentBytes, perFile, skipPredicate, emit)
                 } finally {
-                    currentSendJob = null
-                    currentFileName = null
+                    src.close()
                 }
-
-                if (perFileFailure != null) {
-                    val cancelledByUser = perFileFailure is FailureReason.CancelledByUser
-                    perFile[i] = PerFileStatus.Failed(src.name, src.sizeBytes, perFileFailure, cancelledByUser)
-                    sentBytes -= bytesDone
-                    i++
-                    continue
-                }
-
-                if (dropDetected) {
+                if (delivered == null) {
+                    for (j in i until sources.size) {
+                        perFile[j] =
+                            PerFileStatus.Failed(sources[j].name, sources[j].sizeBytes, FailureReason.NetworkLost)
+                    }
+                    state = BatchState.NetworkLost
                     val confirmed = perFile.count { it is PerFileStatus.Done }
-                    val received = reconnect(confirmed, lastSending, emit)
-                    if (received == confirmed && restarts[i] < MAX_FILE_RESTARTS) {
-                        restarts[i]++
-                        sentBytes -= bytesDone
-                        perFile[i] = PerFileStatus.Queued(src.name, src.sizeBytes)
-                        continue
-                    }
-                    // If the response alone was lost, the receiver already has this file.
-                    if (received != confirmed + 1) {
-                        for (j in i until sources.size) {
-                            perFile[j] =
-                                PerFileStatus.Failed(sources[j].name, sources[j].sizeBytes, FailureReason.NetworkLost)
-                        }
-                        state = BatchState.NetworkLost
-                        val outcome = BatchOutcome.Failed(TransferErrorReason.NetworkLost, confirmed)
-                        emit(BatchProgress.Completed(outcome, perFile.toList()))
-                        return@withContext outcome
-                    }
+                    val outcome = BatchOutcome.Failed(TransferErrorReason.NetworkLost, confirmed)
+                    emit(BatchProgress.Completed(outcome, perFile.toList()))
+                    return@withContext outcome
                 }
-
-                (src as? ConfirmableFileSource)?.confirmDelivered()
-                perFile[i] = PerFileStatus.Done(src.name, src.sizeBytes)
-                i++
+                sentBytes += delivered
             }
         } catch (e: Exception) {
             val termination = when (e) {
@@ -254,11 +158,124 @@ class BatchSender(
         finishBatch(state, perFile, emit)
     }
 
+    /** Returns the committed byte count for this file, or null if the whole batch lost its connection. */
+    private suspend fun sendFile(
+        i: Int,
+        sources: List<FileSource>,
+        sentBytes: Long,
+        perFile: MutableList<PerFileStatus>,
+        skipPredicate: (FileSource) -> Boolean,
+        emit: suspend (BatchProgress) -> Unit,
+    ): Long? {
+        val src = sources[i]
+        var offset = 0L
+        repeat(MAX_FILE_RESTARTS + 1) {
+            if (skipPredicate(src)) {
+                perFile[i] = PerFileStatus.Failed(
+                    src.name,
+                    src.sizeBytes,
+                    FailureReason.CancelledByUser,
+                    cancelledByUser = true,
+                )
+                return 0L
+            }
+
+            perFile[i] = PerFileStatus.InProgress(src.name, src.sizeBytes, offset)
+
+            val rate = BytesPerSecondMovingAverage(timeSource = timeSource)
+            var bytesDone = offset
+            var dropDetected = false
+            // Sources that materialize on read (iOS photos) show a "preparing" phase until the
+            // first byte flows, so the export gap is not mistaken for a stalled transfer.
+            var preparing = src.materializesLazily && offset == 0L
+            var lastSending: BatchProgress.Sending =
+                buildSending(i, sources, sentBytes + bytesDone, null, perFile, preparing)
+            emit(lastSending)
+
+            val fileGeneration: Long = ++currentGeneration
+            currentFileName = src.name
+            var capturedSendJob: Job? = null
+            val perFileFailure: FailureReason? = try {
+                coroutineScope {
+                    val sendJob = launch {
+                        sendOne(src, offset) { done, _ ->
+                            preparing = false
+                            bytesDone = done
+                            rate.record(bytesDone - offset)
+                            perFile[i] = PerFileStatus.InProgress(src.name, src.sizeBytes, bytesDone)
+                        }
+                    }
+                    capturedSendJob = sendJob
+                    currentSendJob = sendJob
+                    val progressJob = launch {
+                        while (true) {
+                            delay(progressThrottle)
+                            ensureActive()
+                            val st =
+                                buildSending(i, sources, sentBytes + bytesDone, rate.valueOrNull(), perFile, preparing)
+                            lastSending = st
+                            emit(st)
+                        }
+                    }
+                    val dropJob = launch {
+                        connectionMonitor.drops.collect {
+                            dropDetected = true
+                            sendJob.cancel()
+                        }
+                    }
+                    sendJob.join()
+                    progressJob.cancel()
+                    dropJob.cancel()
+                }
+                val wasCancelled = cancelledGeneration == fileGeneration && capturedSendJob?.isCancelled == true
+                if (wasCancelled) FailureReason.CancelledByUser else null
+            } catch (e: UnreadableSourceException) {
+                FailureReason.Unreadable(e.sourceName)
+            } catch (e: ReceiverWriteFailedException) {
+                FailureReason.ReceiverWriteFailed(e.httpStatus)
+            } catch (e: PeerUnreachableException) {
+                FailureReason.PeerUnreachable
+            } catch (_: UploadInterruptedException) {
+                dropDetected = true
+                null
+            } finally {
+                currentSendJob = null
+                currentFileName = null
+            }
+
+            if (perFileFailure != null) {
+                val cancelledByUser = perFileFailure is FailureReason.CancelledByUser
+                perFile[i] = PerFileStatus.Failed(src.name, src.sizeBytes, perFileFailure, cancelledByUser)
+                return 0L
+            }
+
+            if (dropDetected) {
+                val confirmed = perFile.count { it is PerFileStatus.Done }
+                val checkpoint = reconnect(confirmed, lastSending, emit)
+                if (checkpoint?.received == confirmed &&
+                    checkpoint.offset in offset..minOf(bytesDone, src.sizeBytes ?: Long.MAX_VALUE)
+                ) {
+                    offset = checkpoint.offset
+                    return@repeat
+                }
+                // If the response alone was lost, the receiver already has this file.
+                if (checkpoint?.received != confirmed + 1 || checkpoint.offset != 0L) {
+                    return null
+                }
+            }
+
+            (src as? ConfirmableFileSource)?.confirmDelivered()
+            perFile[i] = PerFileStatus.Done(src.name, src.sizeBytes)
+            return bytesDone
+        }
+        return null
+    }
+
     private suspend fun reconnect(
         confirmed: Int,
         snapshot: BatchProgress.Sending,
         emit: suspend (BatchProgress) -> Unit,
-    ): Int? = withTimeoutOrNull(reconnectionTimeout) {
+    ): TransferCheckpoint? = withTimeoutOrNull(reconnectionTimeout) {
         val seconds = reconnectionTimeout.inWholeSeconds.toInt().coerceAtLeast(1)
         emit(BatchProgress.Reconnecting(seconds, snapshot))
         val countdown = launch {

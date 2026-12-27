@@ -2,7 +2,6 @@
 
 package com.tubetoast.tether.network
 
-import io.ktor.utils.io.ByteReadChannel
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
@@ -20,7 +19,6 @@ import platform.posix.EEXIST
 import platform.posix.PATH_MAX
 import platform.posix.errno
 import platform.posix.fclose
-import platform.posix.fflush
 import platform.posix.fopen
 import platform.posix.fwrite
 import platform.posix.realpath
@@ -83,32 +81,22 @@ internal class AppleUploadStorageBackend(
         throw IOException("FileServer: could not create placeholder '$path'")
     }
 
-    override suspend fun writeBody(body: ByteReadChannel, destination: String, onProgress: OnWrite): Long {
+    override fun openSink(destination: String): UploadSink {
         val file = fopen(destination, "wb")
             ?: throw IOException("FileServer: could not open '$destination' for writing")
-        var total = 0L
-        try {
-            streamUploadBody(body, onProgress) { buffer, n ->
+        return UploadSink(
+            write = { buffer, n ->
                 buffer.usePinned { pinned ->
-                    // POSIX: short fwrite return signals an I/O error (disk full, quota, etc.).
-                    // Without the check the upload would silently truncate while responding 200 OK.
                     val written = fwrite(pinned.addressOf(0), 1u, n.toULong(), file).toLong()
-                    if (written < n.toLong()) {
+                    if (written != n.toLong()) {
                         throw IOException("FileServer: short write to '$destination' — wrote $written of $n bytes")
                     }
                 }
-                total += n.toLong()
-            }
-            // fflush surfaces deferred stdio errors before the route responds.
-            // fclose still runs in finally; its error is ignored because fflush
-            // already validated the data reached the OS.
-            if (fflush(file) != 0) {
-                throw IOException("FileServer: fflush failed for '$destination'")
-            }
-        } finally {
-            fclose(file)
-        }
-        return total
+            },
+            close = {
+                if (fclose(file) != 0) throw IOException("FileServer: close failed for '$destination'")
+            },
+        )
     }
 }
 

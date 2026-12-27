@@ -18,7 +18,8 @@ interface FileSource {
      */
     val materializesLazily: Boolean get() = false
 
-    suspend fun openReadChannel(): ByteReadChannel
+    /** Reopens the same source at the first unconfirmed byte until [close] releases it. */
+    suspend fun openReadChannel(offset: Long = 0L): ByteReadChannel
 
     fun close()
 }

@@ -1,7 +1,5 @@
 package com.tubetoast.tether.network
 
-import io.ktor.utils.io.ByteReadChannel
-
 internal interface UploadStorageBackend {
     /** Resolved real path of the downloads root. May throw if the root is unresolvable. */
     val rootRealPath: String
@@ -27,6 +25,5 @@ internal interface UploadStorageBackend {
     /** Atomically creates the file. Returns `true` on success, `false` if it already exists. Throws on I/O error. */
     fun atomicCreateFile(path: String): Boolean
 
-    /** Streams [body] into the file at [destination]; returns bytes written. Throws on I/O error or short write. */
-    suspend fun writeBody(body: ByteReadChannel, destination: String, onProgress: OnWrite = {}): Long
+    fun openSink(destination: String): UploadSink
 }

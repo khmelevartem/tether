@@ -5,22 +5,20 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -48,8 +46,7 @@ class PeerTransferEngine(
 
     private val inboundLock = Mutex()
     private var inboundTimer: Job? = null
-    private var inboundUpload: UploadAttempt? = null
-    private val retiredUploads = mutableSetOf<Long>()
+    private val uploads = InboundUploads(scope, inboundLock) { applyInbound(it) }
     private var receiverCancelled = false
     private var awaitingForeground = false
 
@@ -319,81 +316,30 @@ class PeerTransferEngine(
         if (event is ReceiveEvent.Started) applied else !receiverCancelled
     }
 
-    internal suspend fun receivedFileCount(reconnect: Boolean = false, attemptId: Long? = null): Int? = inboundLock
+    internal suspend fun checkpoint(reconnect: Boolean = false, attemptId: Long? = null) = inboundLock
         .withLock {
             if (receiverCancelled) throw ReceiverCancelledException()
             val state = _state.value
             val active = state.inboundSnapshot() ?: return@withLock null
             if (!reconnect && state is PeerTransferState.Reconnecting) return@withLock null
-            val upload = inboundUpload
-            if (reconnect && upload != null && (attemptId == null || attemptId != upload.id)) return@withLock null
-            // A reconnect can overtake its upload on a separate socket.
-            if (reconnect && attemptId != null) {
-                val maxAttempts = minOf(active.totalFiles.toLong(), active.perFile.size + 1L) * (MAX_FILE_RESTARTS + 1)
-                if (retiredUploads.add(attemptId) && retiredUploads.size > maxAttempts) {
-                    applyInbound(ReceiveEvent.TimedOut)
-                    return@withLock null
-                }
-            }
-            if (reconnect && upload != null) {
-                upload.owner.cancel(UploadAborted(receiverCancelled = false))
-                inboundUpload = null
-                applyInbound(ReceiveEvent.ConnectionLost)
-            }
-            active.perFile.count { it is PerFileStatus.Done }
+            val offset = if (reconnect) uploads.retire(attemptId, active) ?: return@withLock null else 0L
+            TransferCheckpoint(active.perFile.count { it is PerFileStatus.Done }, offset)
         }
-
-    internal inner class UploadAttempt(
-        val id: Long?,
-        val owner: Job,
-        val saveLocation: String?,
-    ) {
-        private fun checkCurrent() {
-            owner.ensureActive()
-            if (inboundUpload !== this) throw UploadAborted(receiverCancelled = false)
-        }
-
-        suspend fun progress(event: ReceiveEvent.Progress) = inboundLock.withLock {
-            checkCurrent()
-            applyInbound(event)
-        }
-
-        suspend fun failed(event: ReceiveEvent) = withContext(NonCancellable) {
-            inboundLock.withLock {
-                if (inboundUpload === this@UploadAttempt) applyInbound(event)
-            }
-        }
-
-        suspend fun commit(event: ReceiveEvent.FileCompleted, commit: () -> Unit) = inboundLock.withLock {
-            checkCurrent()
-            withContext(NonCancellable) {
-                commit()
-                inboundUpload = null
-                applyInbound(event)
-            }
-        }
-    }
 
     internal suspend fun <T> receiveUpload(
         start: ReceiveEvent.Progress,
         attemptId: Long? = null,
-        write: suspend (UploadAttempt) -> T,
+        resumeFrom: Long? = null,
+        write: suspend (InboundUploads.Attempt) -> T,
     ): T = coroutineScope {
         val attempt = inboundLock.withLock {
             val active = _state.value.inboundSnapshot() ?: throw UploadAborted(receiverCancelled)
-            if (attemptId != null && attemptId in retiredUploads) throw UploadAborted(receiverCancelled = false)
-            val attempt = UploadAttempt(attemptId, coroutineContext.job, active.saveLocation)
-            inboundUpload?.owner?.cancel(UploadAborted(receiverCancelled = false))
-            inboundUpload = attempt
-            applyInbound(start)
-            attempt
+            uploads.begin(start, attemptId, resumeFrom, coroutineContext.job, active.saveLocation)
         }
         try {
             write(attempt)
         } finally {
-            withContext(NonCancellable) {
-                inboundLock.withLock { if (inboundUpload === attempt) inboundUpload = null }
-            }
+            attempt.finish()
         }
     }
 
@@ -446,10 +392,7 @@ class PeerTransferEngine(
         }
         if (event == ReceiveEvent.ReceiverCancelled) receiverCancelled = true
         if (event is ReceiveEvent.Started || next.inboundSnapshot() == null) {
-            retiredUploads.clear()
-            val obsolete = inboundUpload
-            inboundUpload = null
-            obsolete?.owner?.cancel(UploadAborted(receiverCancelled))
+            uploads.reset(receiverCancelled)
         }
         if (inboundTimer != currentCoroutineContext().job) inboundTimer?.cancel()
         inboundTimer = when {
