@@ -30,6 +30,7 @@ sealed interface PerFileStatus {
         override val name: String,
         override val size: Long?,
         val reason: FailureReason,
-        val cancelledByUser: Boolean = false,
-    ) : PerFileStatus
+    ) : PerFileStatus {
+        val cancelledByUser: Boolean get() = reason == FailureReason.CancelledByUser
+    }
 }

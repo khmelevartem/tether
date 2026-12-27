@@ -50,7 +50,6 @@ object TransferPreviewFixtures {
                     "photo_002.jpg",
                     10_485_760L,
                     FailureReason.CancelledByUser,
-                    cancelledByUser = true,
                 )
         },
     )
@@ -237,7 +236,6 @@ object TransferPreviewFixtures {
         "notes.txt",
         10_240L,
         FailureReason.CancelledByUser,
-        cancelledByUser = true,
     )
     val perFileFailedTransferCancelled = PerFileStatus.Failed(
         "backup.tar",
@@ -256,7 +254,7 @@ object TransferPreviewFixtures {
         PerFileStatus.Done("photo_001.jpg", 10_485_760L),
         PerFileStatus.Done("photo_002.jpg", 10_485_760L),
         PerFileStatus.Failed("photo_003.jpg", 10_485_760L, FailureReason.PeerUnreachable),
-        PerFileStatus.Failed("document.pdf", 2_097_152L, FailureReason.CancelledByUser, cancelledByUser = true),
+        PerFileStatus.Failed("document.pdf", 2_097_152L, FailureReason.CancelledByUser),
     )
 
     val perFileListAllFailed = listOf(
@@ -265,7 +263,13 @@ object TransferPreviewFixtures {
         PerFileStatus.Failed("spreadsheet.xlsx", 1_048_576L, FailureReason.NetworkLost),
     )
 
-    val activeOutboundWithPerFile = activeOutbound.copy(perFile = perFileListInProgress)
+    val activeOutboundWithPerFile = activeOutbound.copy(
+        currentIndex = perFileListInProgress.indexOfFirst { it is PerFileStatus.InProgress },
+        totalFiles = perFileListInProgress.size,
+        sentBytes = 15_728_640L,
+        totalBytes = perFileListInProgress.sumOf { it.size ?: 0L },
+        perFile = perFileListInProgress,
+    )
 
     val sentPartialWithPerFile = PeerTransferState.Sent(
         sent = 2,

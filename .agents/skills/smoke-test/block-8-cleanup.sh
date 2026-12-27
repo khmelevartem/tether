@@ -34,14 +34,19 @@ kill $qpids 2>/dev/null
 # smoke_kill_instances scopes $SMOKE_JAR, so a concurrent run in another worktree is untouched.
 pkill -9 -f "$UI_JAR" 2>/dev/null || true
 
+if [ -s "$SMOKE_DIR/android.serial" ]; then
+  serial=$(cat "$SMOKE_DIR/android.serial")
+  for source in "$SMOKE_DIR/$SMOKE_SEND_PREFIX-android-"*.txt; do
+    [ -f "$source" ] || continue
+    smoke_android_receipt "$serial" "$source" cleanup || echo "WARN: could not safely clean ${source##*/}"
+  done
+  adb -s "$serial" shell am force-stop com.tubetoast.tether
+fi
 smoke_reset
 
 # Received files in the shared downloads dir are named with this run's prefix, so the glob
 # targets only this run and leaves a concurrent run's downloads intact.
 rm -f "$DOWNLOADS_B/${SMOKE_SEND_PREFIX}-"*.txt 2>/dev/null
-
-adb shell rm -f "/sdcard/Android/data/com.tubetoast.tether/files/Tether/${SMOKE_SEND_PREFIX}-android"*.txt 2>/dev/null
-adb shell am force-stop com.tubetoast.tether 2>/dev/null
 
 if [ -n "$UDID" ]; then
   xcrun simctl terminate "$UDID" com.tubetoast.tether.Tether 2>/dev/null || true

@@ -36,12 +36,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import java.io.File
 import java.nio.file.Files
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.writeBytes
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -56,6 +57,9 @@ import kotlin.time.TestTimeSource
 @Suppress("ktlint:tether:no-run-blocking-in-tests")
 @OptIn(ExperimentalCoroutinesApi::class)
 class CliSendTest {
+    private fun capture(lines: (String) -> Unit = {}, raw: (String) -> Unit = {}) =
+        CliTransferOutput({ null }, lines, raw)
+
     private lateinit var tmpDir: File
     private lateinit var configDir: File
     private lateinit var tempStore: TempDataStore
@@ -124,11 +128,13 @@ class CliSendTest {
     fun `send rejects a busy peer and can start once its inbound transfer ends`() = runBlocking {
         val engine = engineRegistry.engineFor(device.toPeerIdentity())
         val file = tmpDir.resolve("reply.txt").apply { writeText("reply") }.toPath()
+
+        suspend fun sendReply() = handleSend(engineRegistry, listOf(device), device.name, listOf(file), capture())
         engine.handleInbound(ReceiveEvent.Started(1))
-        assertEquals(CliBatchResult.Failed, handleSend(engineRegistry, listOf(device), device.name, listOf(file)))
+        assertEquals(CliBatchResult.Failed, sendReply())
         assertTrue(engine.state.value is PeerTransferState.ActiveInbound)
         engine.handleInbound(ReceiveEvent.BatchCompleted(0, senderCancelled = true))
-        assertEquals(CliBatchResult.AllSent, handleSend(engineRegistry, listOf(device), device.name, listOf(file)))
+        assertEquals(CliBatchResult.AllSent, sendReply())
     }
 
     @Test
@@ -144,7 +150,7 @@ class CliSendTest {
                 peers = listOf(device),
                 peerName = device.name,
                 paths = listOf(file),
-                output = messages::add,
+                output = capture(messages::add),
             )
         }
 
@@ -167,7 +173,7 @@ class CliSendTest {
                 peers = listOf(device),
                 peerName = device.name,
                 paths = listOf(file1, file2),
-                output = messages::add,
+                output = capture(messages::add),
             )
         }
 
@@ -185,10 +191,10 @@ class CliSendTest {
         val second = Files.createTempFile("cli-seq-2", ".txt").also { it.writeBytes("second".toByteArray()) }
 
         val firstResult = runBlocking {
-            handleSend(engineRegistry, listOf(device), device.name, listOf(first))
+            handleSend(engineRegistry, listOf(device), device.name, listOf(first), capture())
         }
         val secondResult = runBlocking {
-            handleSend(engineRegistry, listOf(device), device.name, listOf(second))
+            handleSend(engineRegistry, listOf(device), device.name, listOf(second), capture())
         }
 
         assertEquals(CliBatchResult.AllSent, firstResult)
@@ -210,7 +216,7 @@ class CliSendTest {
                 peers = emptyList(),
                 peerName = "nonexistent",
                 paths = listOf(file),
-                output = messages::add,
+                output = capture(messages::add),
             )
         }
 
@@ -233,7 +239,7 @@ class CliSendTest {
                 peers = listOf(device),
                 peerName = device.name,
                 paths = listOf(nonExistent),
-                output = messages::add,
+                output = capture(messages::add),
             )
         }
 
@@ -256,7 +262,7 @@ class CliSendTest {
                 peers = listOf(device),
                 peerName = device.name,
                 paths = listOf(missing1, missing2),
-                output = messages::add,
+                output = capture(messages::add),
             )
         }
 
@@ -278,7 +284,7 @@ class CliSendTest {
                 peers = listOf(device, duplicate),
                 peerName = device.name,
                 paths = listOf(file),
-                output = messages::add,
+                output = capture(messages::add),
                 errorOutput = errors::add,
             )
         }
@@ -291,72 +297,27 @@ class CliSendTest {
     }
 
     @Test
-    fun `retry after partial sends only the failed file`() {
-        val realFile = Files.createTempFile("cli-retry-real", ".txt")
-        realFile.writeBytes("real content".toByteArray())
-        val realFile2 = Files.createTempFile("cli-retry-real2", ".txt")
-        realFile2.writeBytes("real content 2".toByteArray())
+    fun `retry after partial sends only the failed file`() = runTest {
+        val attempts = mutableListOf<String>()
+        val registry = buildPartialRegistry(attempts)
+        val files = listOf("first.txt", "second.txt").map { tmpDir.resolve(it).apply { writeText(it) }.toPath() }
+        val partial = handleSend(registry, listOf(device), device.name, files, capture())
+        assertEquals(CliBatchResult.Partial, partial)
+        assertEquals(listOf("first.txt", "second.txt"), attempts)
 
-        val callCount = AtomicInteger(0)
-        val (partialRegistry, _) = buildPartialRegistry(device, fileClient, callCount, failOnCall = 2)
-
-        // First send — 2 files, second fails inside engine
-        val partialMessages = mutableListOf<String>()
-        val partialResult = runBlocking {
-            handleSend(
-                engineRegistry = partialRegistry,
-                peers = listOf(device),
-                peerName = device.name,
-                paths = listOf(realFile, realFile2),
-                output = partialMessages::add,
-            )
-        }
-        // callCount == 2: both files attempted, second failed
-        assertEquals(2, callCount.get(), "Expected 2 send attempts on first batch: $callCount")
-
-        // After partial, retry — should attempt only the failed file (realFile2)
-        val retryMessages = mutableListOf<String>()
-        val retryResult = runBlocking {
-            handleRetry(
-                engineRegistry = partialRegistry,
-                peers = listOf(device),
-                peerName = device.name,
-                output = retryMessages::add,
-            )
-        }
-
-        assertEquals(CliBatchResult.AllSent, retryResult, "Retry should complete successfully: $retryMessages")
-        // callCount == 3: first batch 2 calls + retry 1 call (only the failed file)
-        assertEquals(3, callCount.get(), "Retry should attempt only the 1 failed file, total calls=3: $callCount")
-
-        Files.deleteIfExists(realFile)
-        Files.deleteIfExists(realFile2)
+        val retry = handleRetry(registry, listOf(device), device.name, capture())
+        assertEquals(CliBatchResult.AllSent, retry)
+        assertEquals(listOf("first.txt", "second.txt", "second.txt"), attempts)
     }
 
     @Test
-    fun `send returns Partial when one file fails mid-batch`() {
-        val file1 = Files.createTempFile("cli-partial-1", ".txt").also { it.writeBytes("data1".toByteArray()) }
-        val file2 = Files.createTempFile("cli-partial-2", ".txt").also { it.writeBytes("data2".toByteArray()) }
-
-        val callCount = AtomicInteger(0)
-        val (partialRegistry, _) = buildPartialRegistry(device, fileClient, callCount, failOnCall = 2)
-
-        val messages = mutableListOf<String>()
-        val result = runBlocking {
-            handleSend(
-                engineRegistry = partialRegistry,
-                peers = listOf(device),
-                peerName = device.name,
-                paths = listOf(file1, file2),
-                output = messages::add,
-            )
-        }
-
-        assertEquals(CliBatchResult.Partial, result, "Expected Partial but got: $result — $messages")
-        assertEquals(1, result.toExitCode(), "Partial exit code must be 1")
-
-        Files.deleteIfExists(file1)
-        Files.deleteIfExists(file2)
+    fun `send returns Partial when one file fails mid-batch`() = runTest {
+        val attempts = mutableListOf<String>()
+        val files = listOf("one", "two", "three").map { tmpDir.resolve(it).apply { writeText(it) }.toPath() }
+        val result = handleSend(buildPartialRegistry(attempts), listOf(device), device.name, files, capture())
+        assertEquals(CliBatchResult.Partial, result)
+        assertEquals(1, result.toExitCode())
+        assertEquals(listOf("one", "two", "three"), attempts)
     }
 
     @Test
@@ -392,7 +353,7 @@ class CliSendTest {
                     peers = listOf(device),
                     peerName = device.name,
                     paths = listOf(file),
-                    output = messages::add,
+                    output = capture(messages::add),
                     onActiveEngine = { engine -> engine?.let { engineCaptured.complete(it) } },
                 )
             }
@@ -417,7 +378,6 @@ class CliSendTest {
     fun `collectUntilTerminal does not return prematurely on Reconnecting state`() {
         val file = Files.createTempFile("cli-reconnect", ".txt").also { it.writeBytes("data".toByteArray()) }
 
-        // sendOne blocks on sendStarted until the test emits a drop; after reconnect it succeeds.
         val sendStarted = CompletableDeferred<Unit>()
         // Channel-based flow delivers the drop exactly once — subsequent BatchSender subscribers
         // on the retry iteration see an empty channel, preventing infinite reconnect loops.
@@ -465,7 +425,7 @@ class CliSendTest {
                     peers = listOf(device),
                     peerName = device.name,
                     paths = listOf(file),
-                    output = messages::add,
+                    output = capture(messages::add),
                 )
             }
             sendStarted.await()
@@ -482,7 +442,6 @@ class CliSendTest {
             sendCallCount,
             "Expected 2 sendOne calls (first cancelled by drop, second after reconnect): $sendCallCount",
         )
-        // Terminal done message must appear — collectUntilTerminal didn't return prematurely.
         assertTrue(
             messages.any { it.contains("done") },
             "Expected done message after reconnect but got: $messages",
@@ -499,7 +458,7 @@ class CliSendTest {
                 engineRegistry = engineRegistry,
                 peers = listOf(device),
                 peerName = device.name,
-                output = messages::add,
+                output = capture(messages::add),
             )
         }
 
@@ -523,8 +482,7 @@ class CliSendTest {
                 peers = listOf(device),
                 peerName = device.name,
                 paths = listOf(file),
-                output = { stream.add(it) },
-                rawOutput = { stream.add(it) },
+                output = capture({ stream.add(it) }, stream::add),
             )
         }
 
@@ -547,8 +505,7 @@ class CliSendTest {
                 peers = listOf(device),
                 peerName = device.name,
                 paths = listOf(file),
-                output = { stream.add(it + "\n") },
-                rawOutput = { stream.add(it) },
+                output = capture({ stream.add(it + "\n") }, stream::add),
             )
         }
 
@@ -575,9 +532,7 @@ class CliSendTest {
         val job = launch {
             collectUntilTerminal(
                 states = states,
-                output = {},
-                errorOutput = {},
-                rawOutput = rawWrites::add,
+                output = capture(raw = rawWrites::add),
                 timeSource = clock,
             )
         }
@@ -600,16 +555,13 @@ class CliSendTest {
         val job = launch {
             collectUntilTerminal(
                 states = states,
-                output = {},
-                errorOutput = {},
-                rawOutput = rawWrites::add,
+                output = capture(raw = rawWrites::add),
                 timeSource = clock,
             )
         }
         yield()
         states.value = makeSending(sentBytes = 100)
         yield()
-        // clock NOT advanced — elapsedNow() < 500ms
         states.value = makeSending(sentBytes = 200)
         yield()
         states.value = PeerTransferState.Sent(sent = 1, total = 1, perFile = emptyList(), partialReason = null)
@@ -628,9 +580,7 @@ class CliSendTest {
         val job = launch {
             collectUntilTerminal(
                 states = states,
-                output = {},
-                errorOutput = {},
-                rawOutput = rawWrites::add,
+                output = capture(raw = rawWrites::add),
                 timeSource = clock,
             )
         }
@@ -658,22 +608,17 @@ class CliSendTest {
         val job = launch {
             collectUntilTerminal(
                 states = states,
-                output = {},
-                errorOutput = {},
-                rawOutput = rawWrites::add,
+                output = capture(raw = rawWrites::add),
                 timeSource = clock,
             )
         }
         yield()
-        // First write
         states.value = makeSending(sentBytes = 100)
         yield()
         clock += 600.milliseconds
-        // Second write — same file, same InProgress class, just more bytes
         states.value = makeSending(sentBytes = 200)
         yield()
         clock += 600.milliseconds
-        // Third write — still same file, same InProgress class
         states.value = makeSending(sentBytes = 300)
         yield()
         states.value = PeerTransferState.Sent(sent = 1, total = 1, perFile = emptyList(), partialReason = null)
@@ -681,7 +626,6 @@ class CliSendTest {
 
         val progressWrites = rawWrites.filter { it.startsWith("\r") }
         assertEquals(3, progressWrites.size, "Expected 3 throttled \\r progress writes: $rawWrites")
-        // No newline must appear between consecutive progress writes (only before the terminal line)
         val firstProgressIndex = rawWrites.indexOfFirst { it.startsWith("\r") }
         val lastProgressIndex = rawWrites.indexOfLast { it.startsWith("\r") }
         val between = rawWrites.subList(firstProgressIndex + 1, lastProgressIndex)
@@ -702,18 +646,14 @@ class CliSendTest {
         val job = launch {
             collectUntilTerminal(
                 states = states,
-                output = {},
-                errorOutput = {},
-                rawOutput = rawWrites::add,
+                output = capture(raw = rawWrites::add),
                 timeSource = clock,
             )
         }
         yield()
-        // File 1 in progress
         states.value = makeSending(sentBytes = 100)
         yield()
         clock += 600.milliseconds
-        // File 1 done, file 2 starts — status class changes from InProgress to Done for file[0]
         states.value = makeSendingFileCompleted()
         yield()
         states.value = PeerTransferState.Sent(sent = 2, total = 2, perFile = emptyList(), partialReason = null)
@@ -756,32 +696,23 @@ class CliSendTest {
             ),
         )
 
-    /** Returns a registry and the external call counter. `failOnCall` = which call number to throw on (1-based). */
-    private fun buildPartialRegistry(
-        target: Device,
-        client: FileClient,
-        callCount: AtomicInteger,
-        failOnCall: Int,
-    ): Pair<PeerTransferEngineRegistry, AtomicInteger> {
-        val store = DiscoveredDevicesStore().also { it.upsert(target) }
-        val peerFileSender = PeerFileSender(target.toPeerIdentity(), client, store)
-        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val registry = PeerTransferEngineRegistry(
-            appScope = appScope,
+    private fun TestScope.buildPartialRegistry(attempts: MutableList<String>): PeerTransferEngineRegistry {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        return PeerTransferEngineRegistry(
+            appScope = backgroundScope,
+            engineDispatcher = dispatcher,
             engineFactory = { peer, engineScope ->
                 PeerTransferEngine(
                     peer = peer,
                     inboundUpdates = InboundUpdates(),
                     batchSenderFactory = {
                         BatchSender(
-                            sendOne = { source, offset, onProgress ->
-                                val n = callCount.incrementAndGet()
-                                if (n == failOnCall) {
-                                    throw PeerUnreachableException(RuntimeException("forced failure on call $n"))
-                                }
-                                peerFileSender.send(source, offset, onProgress)
+                            sendOne = { source, _, _ ->
+                                attempts.add(source.name)
+                                if (attempts.size == 2) throw PeerUnreachableException()
                             },
                             connectionMonitor = NoOpConnectionMonitor,
+                            dispatcher = dispatcher,
                         )
                     },
                     scope = engineScope,
@@ -789,6 +720,5 @@ class CliSendTest {
                 )
             },
         )
-        return registry to callCount
     }
 }

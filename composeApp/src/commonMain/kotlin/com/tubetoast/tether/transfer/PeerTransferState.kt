@@ -10,6 +10,19 @@ sealed interface PeerTransferState {
         abstract val totalBytes: Long?
         abstract val perFile: List<PerFileStatus>
 
+        internal fun cancelled(): Cancelled {
+            val rows = perFile.map { entry ->
+                if (entry is PerFileStatus.Done) {
+                    entry
+                } else {
+                    PerFileStatus.Failed(entry.name, entry.size, FailureReason.TransferCancelled)
+                }
+            }
+            val sent = rows.count { it is PerFileStatus.Done }
+            val remaining = rows.filter { it !is PerFileStatus.Done }.map { it.name }
+            return Cancelled(sent = sent, remaining = remaining, perFile = rows)
+        }
+
         /** Outbound transfer reserved by the engine; per-byte progress is not yet available. */
         data class Claimed(
             override val totalFiles: Int,
@@ -88,19 +101,13 @@ sealed interface PeerTransferState {
                         event.senderCancelled -> PartialOutcome.SenderCancelled
                         event.received != received -> PartialOutcome.ConnectionLost
                         missing <= 0 -> null
-                        finished.any { it is PerFileStatus.Failed && it.reason == FailureReason.CancelledByUser } ->
+                        finished.any { it is PerFileStatus.Failed && it.cancelledByUser } ->
                             PartialOutcome.ReceiverCancelled
                         finished.any { it is PerFileStatus.Failed && it.reason is FailureReason.ReceiverWriteFailed } ->
                             PartialOutcome.ReceiverWriteFailed
                         else -> PartialOutcome.FilesUnreadable(missing)
                     }
-                    val rows = if (event.senderCancelled) {
-                        interruptedRows(
-                            FailureReason.TransferCancelled,
-                        )
-                    } else {
-                        finished
-                    }
+                    val rows = if (event.senderCancelled) interruptedRows(FailureReason.TransferCancelled) else finished
                     Received(received, totalFiles, rows, reason)
                 }
                 is ReceiveEvent.Failed -> copy(
@@ -161,4 +168,71 @@ sealed interface PeerTransferState {
         val perFile: List<PerFileStatus>,
         val direction: Direction = Direction.Outbound,
     ) : PeerTransferState
+
+    companion object {
+        internal fun fromOutbound(progress: BatchProgress): PeerTransferState = when (progress) {
+            is BatchProgress.Sending -> if (progress.preparing) {
+                ActiveOutbound.Preparing(
+                    currentFile = progress.currentFile,
+                    currentIndex = progress.currentIndex,
+                    totalFiles = progress.totalFiles,
+                    sentBytes = progress.sentBytes,
+                    totalBytes = progress.totalBytes,
+                    skippedCount = progress.skippedCount,
+                    perFile = progress.perFile,
+                )
+            } else {
+                ActiveOutbound.Sending(
+                    currentFile = progress.currentFile,
+                    currentIndex = progress.currentIndex,
+                    totalFiles = progress.totalFiles,
+                    sentBytes = progress.sentBytes,
+                    totalBytes = progress.totalBytes,
+                    bytesPerSec = progress.bytesPerSec,
+                    skippedCount = progress.skippedCount,
+                    perFile = progress.perFile,
+                )
+            }
+            is BatchProgress.Reconnecting -> Reconnecting(
+                direction = Direction.Outbound,
+                remainingSeconds = progress.remainingSeconds,
+                snapshotBeforeDrop = fromOutbound(progress.snapshotBeforeDrop),
+            )
+            is BatchProgress.Completed -> mapCompleted(progress)
+        }
+
+        private fun mapCompleted(progress: BatchProgress.Completed): PeerTransferState {
+            val perFile = progress.perFile
+            return when (val outcome = progress.outcome) {
+                is BatchOutcome.AllSent, is BatchOutcome.PartialSent -> Sent(
+                    sent = perFile.count { it is PerFileStatus.Done },
+                    total = perFile.size,
+                    perFile = perFile,
+                    partialReason = if (outcome is BatchOutcome.PartialSent) {
+                        perFile.filterIsInstance<PerFileStatus.Failed>().dominantPartialReason()
+                    } else {
+                        null
+                    },
+                )
+                is BatchOutcome.Cancelled -> Cancelled(
+                    sent = outcome.sent,
+                    remaining = outcome.remaining,
+                    perFile = perFile,
+                )
+                is BatchOutcome.Failed -> Error(
+                    reason = outcome.reason,
+                    sent = outcome.sent,
+                    perFile = perFile,
+                )
+            }
+        }
+
+        private fun List<PerFileStatus.Failed>.dominantPartialReason(): PartialOutcome = when {
+            all { it.reason is FailureReason.Unreadable } -> PartialOutcome.FilesUnreadable(size)
+            all { it.cancelledByUser } -> PartialOutcome.SenderCancelled
+            all { it.reason is FailureReason.PeerUnreachable } -> PartialOutcome.PeerUnreachable
+            all { it.reason is FailureReason.ReceiverWriteFailed } -> PartialOutcome.ReceiverWriteFailed
+            else -> PartialOutcome.ConnectionLost
+        }
+    }
 }

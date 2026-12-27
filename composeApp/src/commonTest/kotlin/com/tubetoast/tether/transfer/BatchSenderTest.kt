@@ -641,6 +641,26 @@ class BatchSenderTest {
     }
 
     @Test
+    fun `cancelling one attempt does not cancel the next file with the same name`() = runTest {
+        var calls = 0
+        val sender = BatchSender(
+            sendOne = { _, _, _ -> if (++calls == 1) awaitCancellation() },
+            connectionMonitor = NoOpConnectionMonitor,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val emitted = mutableListOf<BatchProgress>()
+        val batch = launch { sender.run(sources("a", "a")) { emitted.add(it) } }
+        runCurrent()
+        assertFalse(sender.cancelCurrent("other"))
+        assertTrue(sender.cancelCurrent("a"))
+        batch.join()
+
+        val files = assertIs<BatchProgress.Completed>(emitted.last()).perFile
+        assertTrue(assertIs<PerFileStatus.Failed>(files.first()).cancelledByUser)
+        assertIs<PerFileStatus.Done>(files.last())
+    }
+
+    @Test
     fun `cancelCurrent arriving after sendOne completes does not mislabel file as CancelledByUser`() = runTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val emitted = mutableListOf<BatchProgress>()

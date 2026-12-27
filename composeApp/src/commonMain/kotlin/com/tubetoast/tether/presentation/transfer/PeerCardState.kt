@@ -5,8 +5,6 @@ import com.tubetoast.tether.transfer.Direction
 import com.tubetoast.tether.transfer.OpenTarget
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.PerFileStatus
-import com.tubetoast.tether.transfer.actionFor
-import com.tubetoast.tether.transfer.folderFor
 
 data class OpenFailure(
     val hint: String,
@@ -48,8 +46,8 @@ private fun OpenTarget?.action(
 internal fun List<PerFileStatus.Done>.rowActions(previous: Map<PerFileStatus.Done, List<OpenAction>> = emptyMap()) =
     associateWith { file ->
         previous[file] ?: listOfNotNull(
-            actionFor(listOf(file)).action(file.name),
-            folderFor(file).action(file.name),
+            OpenTarget.forFiles(listOf(file)).action(file.name),
+            OpenTarget.folderFor(file).action(file.name),
         )
     }
 
@@ -59,7 +57,7 @@ internal fun PeerTransferState.receiptActions(peerName: String, previous: Receip
     if (!isInbound) return noActions
     val files = perFileList().filterIsInstance<PerFileStatus.Done>()
     val card = if (this is PeerTransferState.Received) {
-        actionFor(files).action(files.singleOrNull()?.name.orEmpty(), "Open folder for files from $peerName")
+        OpenTarget.forFiles(files).action(files.singleOrNull()?.name.orEmpty(), "Open folder for files from $peerName")
     } else {
         null
     }

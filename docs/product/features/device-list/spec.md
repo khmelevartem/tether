@@ -12,7 +12,7 @@ mDNS discovery already works on every platform. What is missing everywhere is a 
 
 ## What it does
 
-When the user opens Tether, they see a list of devices currently on their Wi-Fi that also run Tether, plus devices the user has already paired with — even when those paired devices are not currently reachable. The list is live: reachable devices appear as Tether finds them and disappear when they leave the network; paired-but-offline devices stay visible so the list is meaningful between sessions. While nothing has been found yet *and* the user has no paired devices, the screen explains that it is searching, so the user does not assume the app is broken or stuck.
+Tether lists devices as it discovers them on Wi-Fi. Paired devices remain visible offline. With no rows to show, the screen explains that it is searching.
 
 Each row identifies one device clearly enough to pick the right one. Tapping a row is the entry point to sending a file — the picker and the transfer flow live in another feature; here it leads to the next step.
 
@@ -20,7 +20,7 @@ When the local device itself has no usable network, the entire list is replaced 
 
 ## Row contract
 
-Every row on the device list is one of four cases, by reachability × pairing:
+Idle rows follow four cases based on reachability and pairing. A [file transfer](../file-transfer/ux-brief.md#peercard) keeps the card visible while reconnecting or displaying an error or receipt, even for an unpaired peer.
 
 - **Online & unpaired** — standard row. Tappable, leads to file-send.
 - **Online & paired** — standard row with the peer-identity accent (the warm copper/amber hue Tether uses for peer identity elsewhere, see [design.md](../../design.md)). Tappable, leads to file-send.
@@ -28,7 +28,7 @@ Every row on the device list is one of four cases, by reachability × pairing:
 
   > **Extended by [clipboard transfer](../clipboard-transfer/ux-brief.md#owned-extension-the-offline-paired-row-becomes-expandable-while-it-holds-clipboard-items):** while an offline-paired row holds pending received clipboard items, it becomes expandable — gaining an expand chevron and unread badge — so a received clipboard item stays reachable regardless of whether its sender is currently online. With no pending items the row keeps the hint-only behaviour above.
 
-- **Offline & unpaired** — not shown.
+- **Offline & unpaired** — hidden when idle.
 
 Within the list, reachable peers come first; offline-paired rows are sorted below them, **last-seen first** (most recently online → top of the offline section). A paired device coming online transitions in place from the offline row to the online row — no insertion/removal, no position jump. Going offline is the same in reverse.
 
@@ -45,9 +45,9 @@ The exact dimming, accent placement, and row geometry are owned by the [UX brief
 
 **Alternative paths**
 
-- **No reachable peers, no paired devices either.** The "Searching…" state stays visible. Nothing is shown as an error — a quiet network is not a failure.
+- **No reachable peers, paired devices or retained transfers.** The "Searching…" state stays visible.
 - **No reachable peers, but paired devices exist.** The list shows the paired devices as offline rows (see [Row contract](#row-contract)). No "Searching…" overlay.
-- **Reachable peer leaves the network.** If unpaired — its card disappears. If paired — the row transitions to the offline state and stays in the list.
+- **An idle peer leaves the network.** An unpaired card disappears. A paired row transitions to the offline state.
 - **Paired-but-offline device comes back.** The row transitions in place from offline to online within a few seconds. No user action required, no pull-to-refresh.
 - **User taps an offline-paired row.** Inline hint appears explaining what to check on the other device. Tap elsewhere to dismiss. Does not enter file-send.
 - **Local device loses the network.** The list is replaced by the "no local network" state — see [wifi-availability/spec.md](../system/wifi-availability/spec.md).
@@ -58,7 +58,7 @@ The exact dimming, accent placement, and row geometry are owned by the [UX brief
 
 - Opening the app shows a "Searching…" state immediately, not a blank screen.
 - A peer running Tether on the same Wi-Fi shows up in the list within roughly five seconds.
-- Turning that peer off makes its card disappear within a few seconds.
+- Turning off an unpaired peer with an idle card removes its row within a few seconds.
 - A paired device the user knows about appears in the list as an offline row even when not currently reachable, clearly visually distinct from reachable peers.
 - A paired device coming back online stops being shown as offline within roughly five seconds; the same row goes from dimmed to active without jumping.
 - A one-minute idle session on the screen produces no crashes, no freezes, and no error toasts.

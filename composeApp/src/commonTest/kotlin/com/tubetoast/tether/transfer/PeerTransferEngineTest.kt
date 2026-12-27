@@ -238,7 +238,7 @@ class PeerTransferEngineTest {
     fun `extra reconnect attempts expire the transfer instead of evicting retired upload IDs`() = runTest {
         val engine = buildEngine(scope = backgroundScope)
         engine.handleInbound(ReceiveEvent.Started(Int.MAX_VALUE))
-        repeat(MAX_FILE_RESTARTS + 1) { index ->
+        repeat(MAX_FILE_RETRIES + 1) { index ->
             repeat(2) { assertEquals(0, engine.checkpoint(reconnect = true, attemptId = index.toLong())?.received) }
         }
         assertNull(engine.checkpoint(reconnect = true, attemptId = Long.MAX_VALUE)?.received)
@@ -401,7 +401,7 @@ class PeerTransferEngineTest {
         engine.handleInbound(ReceiveEvent.BatchCompleted(1))
         engine.movedToPhotos(photo.file)
 
-        fun action() = actionFor(
+        fun action() = OpenTarget.forFiles(
             assertIs<PeerTransferState.Received>(engine.state.value).perFile.filterIsInstance<PerFileStatus.Done>(),
         )
         assertEquals(OpenTarget.Photos, action())
@@ -710,6 +710,7 @@ class PeerTransferEngineTest {
         val state = engine.state.value
         assertIs<PeerTransferState.Received>(state)
         assertIs<PartialOutcome.ReceiverCancelled>(state.partialReason)
+        assertTrue(assertIs<PerFileStatus.Failed>(state.perFile.last()).cancelledByUser)
     }
 
     @Test

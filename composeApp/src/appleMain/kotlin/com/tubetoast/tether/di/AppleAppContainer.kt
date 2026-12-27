@@ -48,10 +48,12 @@ open class AppleAppContainer(
     override val namePersistence: DeviceNamePersistence = DefaultDeviceNamePersistence(dataStore)
     override val deviceKeyPair: DeviceKeyPair = config.deviceKeyPair
     override val discoveredDevicesStore: DiscoveredDevicesStore = DiscoveredDevicesStore()
+    private val documents by lazy {
+        AppleUploadStorageBackend(documentsDir().ifEmpty { error("FileServer: NSDocumentDirectory unavailable") })
+    }
     internal open val uploadStorage: UploadStorage by lazy {
-        val dir = documentsDir().ifEmpty { error("FileServer: NSDocumentDirectory unavailable") }
         PhotosUploadStorageDecorator(
-            delegate = FileUploadStorage(root = dir, backend = AppleUploadStorageBackend(dir)),
+            delegate = FileUploadStorage(root = documents.rootPath, backend = documents),
             saveToGallery = { fileTransferPreferences.observeSaveToGallery().first() },
             backgroundScope = appScope,
         )
@@ -73,7 +75,7 @@ open class AppleAppContainer(
     }
     override val fileTransferPreferences: FileTransferPreferences = DefaultFileTransferPreferences(
         dataStore = dataStore,
-        defaultSaveLocation = "On My iPhone → Tether/",
+        defaultSaveLocation = IosReceivedFiles.FILES_LOCATION_LABEL,
         saveLocationWritable = false,
     )
     override val ownDeviceType: DeviceType = DeviceType.Ios
@@ -81,7 +83,9 @@ open class AppleAppContainer(
     val iosViewControllerHolder = IosViewControllerHolder()
 
     override val saveLocationPicker: SaveLocationPicker? = null
-    override val receivedFiles: ReceivedFiles by lazy { IosReceivedFiles(iosViewControllerHolder::topmostPresenter) }
+    override val receivedFiles: ReceivedFiles by lazy {
+        IosReceivedFiles(documents.rootRealPath, iosViewControllerHolder::topmostPresenter)
+    }
     override val filePicker: FilePicker = IosFilePicker(
         viewControllerProvider = iosViewControllerHolder::topmostPresenter,
     )

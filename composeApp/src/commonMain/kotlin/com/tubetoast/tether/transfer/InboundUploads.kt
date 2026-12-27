@@ -41,12 +41,12 @@ internal class InboundUploads(
         return file.also { file = null }
     }
 
-    suspend fun retire(attemptId: Long?, active: PeerTransferState.ActiveInbound): Long? {
+    suspend fun retireAttempt(attemptId: Long?, active: PeerTransferState.ActiveInbound): Long? {
         val upload = current
         if (upload != null && (attemptId == null || attemptId != upload.id)) return null
         // A reconnect can overtake its upload on a separate socket.
         if (attemptId != null) {
-            val maxAttempts = minOf(active.totalFiles.toLong(), active.perFile.size + 1L) * (MAX_FILE_RESTARTS + 1)
+            val maxAttempts = minOf(active.totalFiles.toLong(), active.perFile.size + 1L) * (MAX_FILE_RETRIES + 1)
             if (retired.add(attemptId) && retired.size > maxAttempts) {
                 apply(ReceiveEvent.TimedOut)
                 return null
@@ -59,7 +59,7 @@ internal class InboundUploads(
         return file?.bytesWritten ?: 0L
     }
 
-    suspend fun begin(
+    suspend fun beginAttempt(
         start: ReceiveEvent.Progress,
         attemptId: Long?,
         resumeFrom: Long?,
@@ -159,7 +159,7 @@ internal class InboundUploads(
             }
         }
 
-        suspend fun finish() = withContext(NonCancellable) {
+        suspend fun releaseIfDetached() = withContext(NonCancellable) {
             lock.withLock {
                 if (current === this@Attempt && file == null) current = null
             }

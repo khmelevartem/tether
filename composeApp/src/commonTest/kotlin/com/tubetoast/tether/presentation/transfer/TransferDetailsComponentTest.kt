@@ -211,7 +211,7 @@ class TransferDetailsComponentTest {
     }
 
     @Test
-    fun `onRetryAll re-runs failed files via peerComponent`() = runTest {
+    fun `offline retries are ignored until the peer returns and Retry all resends failed files`() = runTest {
         val sendCalls = mutableMapOf("a.txt" to 0, "b.txt" to 0)
         val peerComponent = buildPeerComponent(
             scope = backgroundScope,
@@ -229,6 +229,17 @@ class TransferDetailsComponentTest {
         runCurrent()
         assertIs<PeerTransferState.Sent>(peerComponent.state.value.transfer)
 
+        peerComponent.updatePeer(peer.copy(isOnline = false))
+        runCurrent()
+        assertEquals(false, details.state.value.isOnline)
+        details.onRetryFile("b.txt")
+        details.onRetryAll()
+        runCurrent()
+        assertEquals(1, sendCalls["b.txt"])
+
+        peerComponent.updatePeer(peer)
+        runCurrent()
+        assertEquals(true, details.state.value.isOnline)
         details.onRetryAll()
         runCurrent()
 

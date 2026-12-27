@@ -90,7 +90,7 @@ internal fun PeerCardReceived(
         }
 
         BodyText(
-            text = receivedCardCopy(state, device),
+            text = receivedCopy(state, device.name),
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
         )
         FlowRow(

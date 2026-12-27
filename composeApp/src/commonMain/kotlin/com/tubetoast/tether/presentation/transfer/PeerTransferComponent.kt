@@ -190,9 +190,13 @@ class PeerTransferComponent(
 
     fun onCancel() = engine.onCancel()
 
-    fun onRetryOutbound() = engine.onRetryOutbound()
+    fun onRetryOutbound() {
+        if (mutablePeer.value.isOnline) engine.onRetryOutbound()
+    }
 
-    fun onRetryFile(name: String) = engine.onRetryFile(name)
+    fun onRetryFile(name: String) {
+        if (mutablePeer.value.isOnline) engine.onRetryFile(name)
+    }
 
     fun onCancelFile(name: String) = engine.onCancelFile(name)
 

@@ -18,7 +18,16 @@ internal class AndroidMediaStoreUploadStorage(
     private val openOutput: (Uri) -> java.io.OutputStream? = contentResolver::openOutputStream,
 ) : UploadStorage {
     companion object {
+        private const val AUTHORITY = "com.android.externalstorage.documents"
+        private const val PRIMARY = "primary:"
         val defaultSaveLocation = "${Environment.DIRECTORY_DOWNLOADS}/Tether"
+
+        fun primaryPath(uri: Uri, id: String): String? =
+            if (uri.authority == AUTHORITY && id.startsWith(PRIMARY)) {
+                id.removePrefix(PRIMARY).takeIf(String::isNotBlank)
+            } else {
+                null
+            }
     }
 
     override fun ensureRoot() = Unit
@@ -40,7 +49,7 @@ internal class AndroidMediaStoreUploadStorage(
             destination = uri.toString(),
             createdDirs = emptyList(),
             savedFolders = folders.map {
-                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:$it").toString()
+                DocumentsContract.buildDocumentUri(AUTHORITY, "$PRIMARY$it").toString()
             },
         )
     }

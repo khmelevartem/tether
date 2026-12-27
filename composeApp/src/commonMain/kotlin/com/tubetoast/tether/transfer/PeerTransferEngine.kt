@@ -47,8 +47,11 @@ class PeerTransferEngine(
     private val inboundLock = Mutex()
     private var inboundTimer: Job? = null
     private val uploads = InboundUploads(scope, inboundLock) { applyInbound(it) }
-    private var receiverCancelled = false
-    private var awaitingForeground = false
+
+    private enum class InboundLifecycle { Normal, AwaitingForeground, ReceiverCancelled }
+
+    private var inboundLifecycle = InboundLifecycle.Normal
+    private val receiverCancelled get() = inboundLifecycle == InboundLifecycle.ReceiverCancelled
 
     fun startOutbound(sources: List<FileSource>): Boolean {
         val current = _state.value
@@ -84,7 +87,7 @@ class PeerTransferEngine(
         activeJob = null
         _state.update { current ->
             val active = (current as? PeerTransferState.Reconnecting)?.snapshotBeforeDrop ?: current
-            if (active is PeerTransferState.ActiveOutbound) cancelledFromActive(active) else current
+            if (active is PeerTransferState.ActiveOutbound) active.cancelled() else current
         }
     }
 
@@ -145,7 +148,6 @@ class PeerTransferEngine(
                         status.name,
                         status.size,
                         FailureReason.CancelledByUser,
-                        cancelledByUser = true,
                     )
                     val skipped = updated.count { it is PerFileStatus.Failed }
                     when (s) {
@@ -194,7 +196,7 @@ class PeerTransferEngine(
         currentSender = sender
         try {
             sender.run(sources, { source -> source.name in cancelledFileNames.value }) { progress ->
-                _state.update { current -> if (owner.isActive) mapProgress(progress) else current }
+                _state.update { current -> if (owner.isActive) PeerTransferState.fromOutbound(progress) else current }
             }
         } finally {
             currentSender = null
@@ -202,7 +204,7 @@ class PeerTransferEngine(
                 if (owner.isActive &&
                     current is PeerTransferState.ActiveOutbound
                 ) {
-                    cancelledFromActive(current)
+                    current.cancelled()
                 } else {
                     current
                 }
@@ -210,93 +212,17 @@ class PeerTransferEngine(
         }
     }
 
-    private fun cancelledFromActive(current: PeerTransferState.ActiveOutbound): PeerTransferState.Cancelled {
-        val perFile = current.perFile.map { entry ->
-            if (entry is PerFileStatus.Done) {
-                entry
-            } else {
-                PerFileStatus.Failed(entry.name, entry.size, FailureReason.TransferCancelled)
-            }
-        }
-        val sent = perFile.count { it is PerFileStatus.Done }
-        val remaining = perFile.filter { it !is PerFileStatus.Done }.map { it.name }
-        return PeerTransferState.Cancelled(sent = sent, remaining = remaining, perFile = perFile)
-    }
-
-    private fun mapProgress(progress: BatchProgress): PeerTransferState = when (progress) {
-        is BatchProgress.Sending -> if (progress.preparing) {
-            PeerTransferState.ActiveOutbound.Preparing(
-                currentFile = progress.currentFile,
-                currentIndex = progress.currentIndex,
-                totalFiles = progress.totalFiles,
-                sentBytes = progress.sentBytes,
-                totalBytes = progress.totalBytes,
-                skippedCount = progress.skippedCount,
-                perFile = progress.perFile,
-            )
-        } else {
-            PeerTransferState.ActiveOutbound.Sending(
-                currentFile = progress.currentFile,
-                currentIndex = progress.currentIndex,
-                totalFiles = progress.totalFiles,
-                sentBytes = progress.sentBytes,
-                totalBytes = progress.totalBytes,
-                bytesPerSec = progress.bytesPerSec,
-                skippedCount = progress.skippedCount,
-                perFile = progress.perFile,
-            )
-        }
-        is BatchProgress.Reconnecting -> PeerTransferState.Reconnecting(
-            direction = Direction.Outbound,
-            remainingSeconds = progress.remainingSeconds,
-            snapshotBeforeDrop = mapProgress(progress.snapshotBeforeDrop),
-        )
-        is BatchProgress.Completed -> mapCompleted(progress)
-    }
-
-    private fun mapCompleted(progress: BatchProgress.Completed): PeerTransferState {
-        val perFile = progress.perFile
-        return when (val outcome = progress.outcome) {
-            is BatchOutcome.AllSent -> PeerTransferState.Sent(
-                sent = perFile.count { it is PerFileStatus.Done },
-                total = perFile.size,
-                perFile = perFile,
-                partialReason = null,
-            )
-            is BatchOutcome.PartialSent -> {
-                val failedEntries = perFile.filterIsInstance<PerFileStatus.Failed>()
-                val doneCount = perFile.count { it is PerFileStatus.Done }
-                PeerTransferState.Sent(
-                    sent = doneCount,
-                    total = perFile.size,
-                    perFile = perFile,
-                    partialReason = failedEntries.dominantPartialReason(),
-                )
-            }
-            is BatchOutcome.Cancelled -> PeerTransferState.Cancelled(
-                sent = outcome.sent,
-                remaining = outcome.remaining,
-                perFile = perFile,
-            )
-            is BatchOutcome.Failed -> PeerTransferState.Error(
-                reason = outcome.reason,
-                sent = outcome.sent,
-                perFile = perFile,
-            )
-        }
-    }
-
     internal suspend fun receiverBackgrounded() = inboundLock.withLock {
         if (_state.value is PeerTransferState.ActiveInbound) {
-            awaitingForeground = true
+            inboundLifecycle = InboundLifecycle.AwaitingForeground
             inboundTimer?.cancel()
             inboundTimer = null
         }
     }
 
     internal suspend fun receiverForegrounded() = inboundLock.withLock {
-        if (!awaitingForeground) return@withLock
-        awaitingForeground = false
+        if (inboundLifecycle != InboundLifecycle.AwaitingForeground) return@withLock
+        inboundLifecycle = InboundLifecycle.Normal
         applyInbound(ReceiveEvent.ConnectionLost, afterSuspension = true)
     }
 
@@ -323,7 +249,7 @@ class PeerTransferEngine(
             val state = _state.value
             val active = state.inboundSnapshot() ?: return@withLock null
             if (!reconnect && state is PeerTransferState.Reconnecting) return@withLock null
-            val offset = if (reconnect) uploads.retire(attemptId, active) ?: return@withLock null else 0L
+            val offset = if (reconnect) uploads.retireAttempt(attemptId, active) ?: return@withLock null else 0L
             TransferCheckpoint(active.perFile.count { it is PerFileStatus.Done }, offset)
         }
 
@@ -335,12 +261,12 @@ class PeerTransferEngine(
     ): T = coroutineScope {
         val attempt = inboundLock.withLock {
             val active = _state.value.inboundSnapshot() ?: throw UploadAborted(receiverCancelled)
-            uploads.begin(start, attemptId, resumeFrom, coroutineContext.job, active.saveLocation)
+            uploads.beginAttempt(start, attemptId, resumeFrom, coroutineContext.job, active.saveLocation)
         }
         try {
             write(attempt)
         } finally {
-            attempt.finish()
+            attempt.releaseIfDetached()
         }
     }
 
@@ -364,7 +290,7 @@ class PeerTransferEngine(
     private suspend fun applyInbound(event: ReceiveEvent, afterSuspension: Boolean = false): Boolean {
         val current = _state.value
         if (event == ReceiveEvent.ConnectionLost &&
-            (awaitingForeground || current is PeerTransferState.Reconnecting)
+            (inboundLifecycle == InboundLifecycle.AwaitingForeground || current is PeerTransferState.Reconnecting)
         ) {
             return false
         }
@@ -386,18 +312,20 @@ class PeerTransferEngine(
             else -> active.receive(event, reconnectionTimeout)
         }
         if (!_state.compareAndSet(current, next)) return false
-        if (next !is PeerTransferState.ActiveInbound || event is ReceiveEvent.Started) awaitingForeground = false
-        if (event is ReceiveEvent.Started) {
-            originalSources.update { emptyList() }
-            receiverCancelled = false
+        when {
+            event is ReceiveEvent.Started -> {
+                originalSources.update { emptyList() }
+                inboundLifecycle = InboundLifecycle.Normal
+            }
+            event == ReceiveEvent.ReceiverCancelled -> inboundLifecycle = InboundLifecycle.ReceiverCancelled
+            next !is PeerTransferState.ActiveInbound -> inboundLifecycle = InboundLifecycle.Normal
         }
-        if (event == ReceiveEvent.ReceiverCancelled) receiverCancelled = true
         if (event is ReceiveEvent.Started || next.inboundSnapshot() == null) {
             uploads.reset(receiverCancelled)
         }
         if (inboundTimer != currentCoroutineContext().job) inboundTimer?.cancel()
         inboundTimer = when {
-            awaitingForeground -> null
+            inboundLifecycle == InboundLifecycle.AwaitingForeground -> null
             next is PeerTransferState.ActiveInbound -> scope.launch {
                 // A sender may disappear between uploads, without closing an active socket.
                 delay(60.seconds)
@@ -446,15 +374,3 @@ class PeerTransferEngine(
 internal class UploadAborted(
     val receiverCancelled: Boolean,
 ) : CancellationException()
-
-private fun List<PerFileStatus.Failed>.dominantPartialReason(): PartialOutcome {
-    val unreadableCount = count { it.reason is FailureReason.Unreadable }
-    val cancelledByUserCount = count { it.cancelledByUser }
-    return when {
-        unreadableCount == size -> PartialOutcome.FilesUnreadable(unreadableCount)
-        cancelledByUserCount == size -> PartialOutcome.SenderCancelled
-        all { it.reason is FailureReason.PeerUnreachable } -> PartialOutcome.PeerUnreachable
-        all { it.reason is FailureReason.ReceiverWriteFailed } -> PartialOutcome.ReceiverWriteFailed
-        else -> PartialOutcome.ConnectionLost
-    }
-}

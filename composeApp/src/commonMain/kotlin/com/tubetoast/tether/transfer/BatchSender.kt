@@ -17,7 +17,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.DurationUnit
 import kotlin.time.TimeSource
 
-internal const val MAX_FILE_RESTARTS = 2
+internal const val MAX_FILE_RETRIES = 2
 
 class UnreadableSourceException(
     val sourceName: String,
@@ -39,12 +39,7 @@ class PeerUnreachableException(
     cause: Throwable? = null,
 ) : RuntimeException(cause)
 
-/**
- * Drives a single outbound batch to one peer: walks the source list, invokes `sendOne` per
- * file, emits `BatchProgress` updates, returns the final `BatchOutcome`. Owns wire-level
- * concerns within that one batch — per-file cancel, drop-and-reconnect within the
- * reconnection timeout, progress throttling. One instance per batch attempt.
- */
+/** One instance per batch attempt. */
 class BatchSender(
     private val sendOne: suspend (FileSource, offset: Long, onProgress: (Long, Long?) -> Unit) -> Unit,
     private val connectionMonitor: ConnectionMonitor,
@@ -69,15 +64,20 @@ class BatchSender(
         val cancelled: Boolean get() = this == SenderCancelled || this == ReceiverCancelled
     }
 
-    private var currentSendJob: Job? = null
-    private var currentFileName: String? = null
-    private var cancelledGeneration: Long = -1L
-    private var currentGeneration: Long = 0L
+    private class SendAttempt(
+        val name: String,
+        val job: Job,
+    ) {
+        var cancelledByUser = false
+    }
+
+    private var currentAttempt: SendAttempt? = null
 
     suspend fun cancelCurrent(name: String): Boolean = withContext(dispatcher) {
-        if (currentFileName != name) return@withContext false
-        cancelledGeneration = currentGeneration
-        currentSendJob?.cancel()
+        val attempt = currentAttempt ?: return@withContext false
+        if (attempt.name != name || !attempt.job.isActive) return@withContext false
+        attempt.cancelledByUser = true
+        attempt.job.cancel()
         true
     }
 
@@ -169,13 +169,12 @@ class BatchSender(
     ): Long? {
         val src = sources[i]
         var offset = 0L
-        repeat(MAX_FILE_RESTARTS + 1) {
+        repeat(MAX_FILE_RETRIES + 1) {
             if (skipPredicate(src)) {
                 perFile[i] = PerFileStatus.Failed(
                     src.name,
                     src.sizeBytes,
                     FailureReason.CancelledByUser,
-                    cancelledByUser = true,
                 )
                 return 0L
             }
@@ -192,9 +191,6 @@ class BatchSender(
                 buildSending(i, sources, sentBytes + bytesDone, null, perFile, preparing)
             emit(lastSending)
 
-            val fileGeneration: Long = ++currentGeneration
-            currentFileName = src.name
-            var capturedSendJob: Job? = null
             val perFileFailure: FailureReason? = try {
                 coroutineScope {
                     val sendJob = launch {
@@ -205,8 +201,8 @@ class BatchSender(
                             perFile[i] = PerFileStatus.InProgress(src.name, src.sizeBytes, bytesDone)
                         }
                     }
-                    capturedSendJob = sendJob
-                    currentSendJob = sendJob
+                    val attempt = SendAttempt(src.name, sendJob)
+                    currentAttempt = attempt
                     val progressJob = launch {
                         while (true) {
                             delay(progressThrottle)
@@ -226,9 +222,8 @@ class BatchSender(
                     sendJob.join()
                     progressJob.cancel()
                     dropJob.cancel()
+                    if (attempt.cancelledByUser && sendJob.isCancelled) FailureReason.CancelledByUser else null
                 }
-                val wasCancelled = cancelledGeneration == fileGeneration && capturedSendJob?.isCancelled == true
-                if (wasCancelled) FailureReason.CancelledByUser else null
             } catch (e: UnreadableSourceException) {
                 FailureReason.Unreadable(e.sourceName)
             } catch (e: ReceiverWriteFailedException) {
@@ -239,13 +234,11 @@ class BatchSender(
                 dropDetected = true
                 null
             } finally {
-                currentSendJob = null
-                currentFileName = null
+                currentAttempt = null
             }
 
             if (perFileFailure != null) {
-                val cancelledByUser = perFileFailure is FailureReason.CancelledByUser
-                perFile[i] = PerFileStatus.Failed(src.name, src.sizeBytes, perFileFailure, cancelledByUser)
+                perFile[i] = PerFileStatus.Failed(src.name, src.sizeBytes, perFileFailure)
                 return 0L
             }
 

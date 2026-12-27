@@ -2,6 +2,7 @@ package com.tubetoast.tether.network
 
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 
 internal class JvmUploadStorageBackend(
     rootPath: String,
@@ -54,8 +55,8 @@ internal class JvmUploadStorageBackend(
     // File.createNewFile is atomic and available since API 1; Files.createFile would need minSdk 26.
     override fun atomicCreateFile(path: String): Boolean = File(path).createNewFile()
 
-    override fun openSink(destination: String): UploadSink {
-        val stream = File(destination).outputStream()
-        return UploadSink({ buffer, length -> stream.write(buffer, 0, length) }, stream::close)
-    }
+    override fun openSink(destination: String): UploadSink = File(destination).outputStream().asUploadSink()
 }
+
+internal fun OutputStream.asUploadSink(): UploadSink =
+    UploadSink({ buffer, length -> write(buffer, 0, length) }, ::close)

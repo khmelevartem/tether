@@ -25,7 +25,7 @@ One screen — DeviceListScreen, the root of the app. This brief specifies the *
 
 **Row variants (four cases, one row contract).**
 
-All rows share the same height, internal padding, and typographic hierarchy. The four cases differ only in accent treatment, dimming, and tappability.
+All idle rows share the same height, internal padding, and typographic hierarchy. The four cases differ only in accent treatment, dimming, and tappability.
 
 **Case 1: Online & unpaired**
 - Standard row. Device name (weight 600), platform hint or secondary detail (weight 400, secondary tone).
@@ -50,14 +50,14 @@ All rows share the same height, internal padding, and typographic hierarchy. The
 - **Extended by [clipboard transfer](../clipboard-transfer/ux-brief.md#owned-extension-the-offline-paired-row-becomes-expandable-while-it-holds-clipboard-items):** while this row holds pending received clipboard items, it becomes expandable (gains the expand chevron and unread badge, role "button"), so the receiver can reach those items even after the sender goes offline. With no pending items the row keeps the hint-only, non-button behaviour above.
 
 **Case 4: Offline & unpaired**
-- Not shown. The row does not appear in the list.
+- Hide the idle row. Keep the [transfer card](../file-transfer/ux-brief.md#peercard) visible while reconnecting or displaying an error or receipt.
 
 **States (within the populated list).**
 
 - **Mixed (reachable + offline paired):** both row types shown, offline rows sorted below reachable ones.
 - **Reachable only:** list of Case 1 / Case 2 rows. No offline section.
 - **Offline-paired only** (local on network, no reachable peers): list of Case 3 rows only. No "Searching…" overlay above the list; the list itself is the content.
-- **Empty** (local on network, no paired devices, no reachable peers): searching state (existing device-list behaviour) — not respecified here.
+- **Empty** (local on network, no paired devices, reachable peers or retained transfers): searching state (existing device-list behaviour) — not respecified here.
 
 **Sort.**
 
@@ -68,7 +68,7 @@ All rows share the same height, internal padding, and typographic hierarchy. The
 
 - A paired device coming online: its row transitions from Case 3 (dimmed) to Case 2 (full opacity, tappable) in place — no insertion/removal, no position jump. 200–300 ms ease-out fade-in on the dimming.
 - A paired device going offline: Case 2 → Case 3 in place, same ease-out.
-- An unpaired device disappearing from the network: its row is removed. No animation beyond the list's standard reorder.
+- An idle, unpaired device disappearing from the network: its row is removed. No animation beyond the list's standard reorder.
 - The local device losing its network: the entire list is replaced by NoLocalNetworkState (owned by wifi-availability). No row-level animation required — the screen-level transition replaces everything.
 - The local device regaining its network: NoLocalNetworkState → searching state → rows populate as peers are found.
 

@@ -17,7 +17,6 @@ import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.transfer.toPeerIdentity
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -124,7 +123,7 @@ class TetherCommand :
             echo("=== Tether debug runner ===")
             echo("device : $deviceName")
 
-            transferOutput = CliTransferOutput(container.discoveredDevicesStore::nameFor, System.out)
+            transferOutput = container.transferOutput
             launch(start = CoroutineStart.UNDISPATCHED) {
                 container.inboundUpdates.events.collect(transferOutput::receive)
             }
@@ -222,8 +221,7 @@ class TetherCommand :
                                 peers = discovery.discoveredDevices.value,
                                 peerName = tokens[1],
                                 paths = tokens.drop(2).map { Path.of(it) },
-                                output = transferOutput::line,
-                                rawOutput = transferOutput::progress,
+                                output = transferOutput,
                                 onActiveEngine = activeEngineRef::set,
                             )
                         } else {
@@ -231,8 +229,7 @@ class TetherCommand :
                                 engineRegistry = container.peerTransferEngineRegistry,
                                 peers = discovery.discoveredDevices.value,
                                 peerName = tokens[1],
-                                output = transferOutput::line,
-                                rawOutput = transferOutput::progress,
+                                output = transferOutput,
                                 onActiveEngine = activeEngineRef::set,
                             )
                         }
@@ -273,18 +270,14 @@ suspend fun handleSend(
     peers: List<Device>,
     peerName: String,
     paths: List<Path>,
-    output: (String) -> Unit = ::println,
+    output: CliTransferOutput,
     errorOutput: (String) -> Unit = System.err::println,
-    rawOutput: (String) -> Unit = {
-        print(it)
-        System.out.flush()
-    },
     onActiveEngine: (PeerTransferEngine?) -> Unit = {},
     timeSource: TimeSource = TimeSource.Monotonic,
 ): CliBatchResult {
     val matching = peers.filter { it.name == peerName }
     if (matching.isEmpty()) {
-        output("[send] ERROR: peer '$peerName' not found. Use 'list' to see known peers.")
+        output.line("[send] ERROR: peer '$peerName' not found. Use 'list' to see known peers.")
         return CliBatchResult.Failed
     }
     if (matching.size > 1) {
@@ -294,7 +287,7 @@ suspend fun handleSend(
 
     val missing = paths.filter { !it.exists() }
     if (missing.isNotEmpty()) {
-        missing.forEach { output("[send] ERROR: file not found: $it") }
+        missing.forEach { output.line("[send] ERROR: file not found: $it") }
         return CliBatchResult.Failed
     }
 
@@ -302,12 +295,12 @@ suspend fun handleSend(
     val engine = engineRegistry.engineFor(peer.toPeerIdentity())
     engine.onDismiss()
     if (!engine.startOutbound(sources)) {
-        output("[send] ERROR: peer '$peerName' is busy")
+        output.line("[send] ERROR: peer '$peerName' is busy")
         return CliBatchResult.Failed
     }
     onActiveEngine(engine)
     return try {
-        awaitAndRenderTerminal(engine, output, errorOutput, rawOutput, timeSource)
+        collectUntilTerminal(engine.state, output, timeSource)
     } finally {
         onActiveEngine(null)
     }
@@ -317,18 +310,14 @@ suspend fun handleRetry(
     engineRegistry: PeerTransferEngineRegistry,
     peers: List<Device>,
     peerName: String,
-    output: (String) -> Unit = ::println,
+    output: CliTransferOutput,
     errorOutput: (String) -> Unit = System.err::println,
-    rawOutput: (String) -> Unit = {
-        print(it)
-        System.out.flush()
-    },
     onActiveEngine: (PeerTransferEngine?) -> Unit = {},
     timeSource: TimeSource = TimeSource.Monotonic,
 ): CliBatchResult {
     val matching = peers.filter { it.name == peerName }
     if (matching.isEmpty()) {
-        output("[retry] ERROR: peer '$peerName' not found. Use 'list' to see known peers.")
+        output.line("[retry] ERROR: peer '$peerName' not found. Use 'list' to see known peers.")
         return CliBatchResult.Failed
     }
     if (matching.size > 1) {
@@ -339,7 +328,7 @@ suspend fun handleRetry(
 
     val stateBefore = engine.state.value
     if (!stateBefore.isTerminal()) {
-        output("[retry] '$peerName' has no terminal state to retry from")
+        output.line("[retry] '$peerName' has no terminal state to retry from")
         return CliBatchResult.AllSent
     }
 
@@ -350,76 +339,40 @@ suspend fun handleRetry(
         withTimeoutOrNull(2.seconds) { observer.await() }.also { observer.cancel() }
     }
     if (next == null || next.isTerminal()) {
-        output("[retry] nothing to retry on '$peerName'")
+        output.line("[retry] nothing to retry on '$peerName'")
         return CliBatchResult.AllSent
     }
 
     onActiveEngine(engine)
     return try {
-        awaitAndRenderTerminal(engine, output, errorOutput, rawOutput, timeSource)
+        collectUntilTerminal(engine.state, output, timeSource)
     } finally {
         onActiveEngine(null)
     }
 }
 
-private suspend fun awaitAndRenderTerminal(
-    engine: PeerTransferEngine,
-    output: (String) -> Unit,
-    errorOutput: (String) -> Unit,
-    rawOutput: (String) -> Unit,
-    timeSource: TimeSource,
-): CliBatchResult = collectUntilTerminal(engine.state, output, errorOutput, rawOutput, timeSource)
-
-// `state.first { terminal }` returning before the separate renderer observed the terminal would
-// drop the final "done/error/cancelled" line — this collapses both into one collector.
 suspend fun collectUntilTerminal(
     states: StateFlow<PeerTransferState>,
-    output: (String) -> Unit,
-    errorOutput: (String) -> Unit,
-    rawOutput: (String) -> Unit,
+    output: CliTransferOutput,
     timeSource: TimeSource = TimeSource.Monotonic,
-): CliBatchResult = coroutineScope {
-    val terminalSeen = CompletableDeferred<PeerTransferState>()
-    val rendererJob = launch {
-        var lastState: PeerTransferState? = null
-        var lastProgressMark: TimeMark? = null
-        var progressLineOpen = false
-        states.collect { state ->
-            val hasStatusClassChange = state is PeerTransferState.ActiveOutbound &&
-                run {
-                    val prevPerFile = (lastState as? PeerTransferState.ActiveOutbound)?.perFile ?: emptyList()
-                    val curPerFile = state.perFile
-                    prevPerFile.size != curPerFile.size ||
-                        prevPerFile.zip(curPerFile).any { (prev, cur) -> prev::class != cur::class }
-                }
-            if (hasStatusClassChange || state !is PeerTransferState.ActiveOutbound.Sending) {
-                if (progressLineOpen) {
-                    rawOutput("\n")
-                    progressLineOpen = false
-                }
-                renderStateTransition(lastState, state, output, errorOutput)
+): CliBatchResult {
+    var lastState: PeerTransferState? = null
+    var lastProgressMark: TimeMark? = null
+    val terminal = states.first { state ->
+        renderStateTransition(lastState, state, output::line)
+        if (state is PeerTransferState.ActiveOutbound.Sending) {
+            val mark = lastProgressMark
+            if (mark == null || mark.elapsedNow() >= 500.milliseconds) {
+                output.progress(formatSendProgress(state))
+                lastProgressMark = timeSource.markNow()
             }
-            if (state is PeerTransferState.ActiveOutbound.Sending) {
-                val mark = lastProgressMark
-                if (mark == null || mark.elapsedNow() >= 500.milliseconds) {
-                    rawOutput("\r" + formatSendProgress(state))
-                    progressLineOpen = true
-                    lastProgressMark = timeSource.markNow()
-                }
-            }
-            lastState = state
-            if (state.isTerminal()) terminalSeen.complete(state)
         }
+        lastState = state
+        state.isTerminal()
     }
-    val terminal = terminalSeen.await()
-    rendererJob.cancel()
-    terminalToResult(terminal)
+    return terminalToResult(terminal)
 }
 
-/**
- * Caller prepends `\r`; the returned body has no leading `\r`.
- * Null [PeerTransferState.ActiveOutbound.Sending.totalBytes] renders as `?`.
- */
 fun formatSendProgress(state: PeerTransferState.ActiveOutbound.Sending): String {
     val sent = ByteFormatting.formatSize(state.sentBytes)
     val total = state.totalBytes?.let { ByteFormatting.formatSize(it) } ?: "?"
@@ -432,7 +385,6 @@ private fun renderStateTransition(
     prev: PeerTransferState?,
     current: PeerTransferState,
     output: (String) -> Unit,
-    @Suppress("UNUSED_PARAMETER") errorOutput: (String) -> Unit,
 ) {
     when (current) {
         is PeerTransferState.Reconnecting -> {

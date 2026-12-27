@@ -24,7 +24,7 @@ import platform.posix.fwrite
 import platform.posix.realpath
 
 internal class AppleUploadStorageBackend(
-    private val rootPath: String,
+    val rootPath: String,
 ) : UploadStorageBackend {
     override val rootRealPath: String by lazy {
         realpathOf(rootPath) ?: throw IOException("FileServer: realpath failed for downloads root: $rootPath")

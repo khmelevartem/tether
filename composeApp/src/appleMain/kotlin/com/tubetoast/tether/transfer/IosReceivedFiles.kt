@@ -15,14 +15,30 @@ import platform.UniformTypeIdentifiers.UTTypeItem
 import platform.darwin.NSObject
 
 internal class IosReceivedFiles(
+    private val documentsRoot: String,
     private val presenter: () -> UIViewController?,
 ) : ReceivedFiles {
-    private var preview: UIDocumentInteractionController? = null
-    private var previewDelegate: UIDocumentInteractionControllerDelegateProtocol? = null
+    companion object {
+        const val FILES_LOCATION_LABEL = "On My iPhone → Tether/"
+    }
+
+    private var preview: Preview? = null
+
+    private fun location(target: OpenTarget): String {
+        val folder = when (target) {
+            is OpenTarget.File -> target.path.substringBeforeLast('/', "")
+            is OpenTarget.Folder -> target.path
+            OpenTarget.Photos -> return "Check your Photos library."
+            OpenTarget.Details -> return ""
+        }
+        val root = "Files → ${FILES_LOCATION_LABEL.trimEnd('/')}"
+        val prefix = "${documentsRoot.trimEnd('/')}/"
+        if (!folder.startsWith(prefix)) return root
+        return root + " → " + folder.removePrefix(prefix).replace("/", " → ")
+    }
 
     override suspend fun open(target: OpenTarget): String? = withContext(Dispatchers.Main) {
-        val hint = if (target == OpenTarget.Photos) "Check your Photos library." else "Files → On My iPhone → Tether"
-        target.tryOpen({ hint }) {
+        target.tryOpen({ location(target) }) {
             val controller = presenter() ?: return@tryOpen false
             when (target) {
                 is OpenTarget.File -> preview(target.path, controller)
@@ -50,24 +66,30 @@ internal class IosReceivedFiles(
 
     private fun preview(path: String, presenter: UIViewController): Boolean {
         if (!NSFileManager.defaultManager.fileExistsAtPath(path)) return false
-        val document = UIDocumentInteractionController.interactionControllerWithURL(NSURL.fileURLWithPath(path))
-        preview = document
-        previewDelegate = object : NSObject(), UIDocumentInteractionControllerDelegateProtocol {
-            override fun documentInteractionControllerViewControllerForPreview(
-                controller: UIDocumentInteractionController,
-            ): UIViewController = presenter
+        val session = Preview(path, presenter) { ended ->
+            if (preview === ended) preview = null
+        }
+        if (!session.document.presentPreviewAnimated(true)) return false
+        preview = session
+        return true
+    }
 
-            override fun documentInteractionControllerDidEndPreview(controller: UIDocumentInteractionController) {
-                preview = null
-                previewDelegate = null
-            }
+    private class Preview(
+        path: String,
+        private val presenter: UIViewController,
+        private val onEnd: (Preview) -> Unit,
+    ) : NSObject(),
+        UIDocumentInteractionControllerDelegateProtocol {
+        val document = UIDocumentInteractionController
+            .interactionControllerWithURL(NSURL.fileURLWithPath(path))
+            .also { it.delegate = this }
+
+        override fun documentInteractionControllerViewControllerForPreview(
+            controller: UIDocumentInteractionController,
+        ): UIViewController = presenter
+
+        override fun documentInteractionControllerDidEndPreview(controller: UIDocumentInteractionController) {
+            onEnd(this)
         }
-        document.delegate = previewDelegate
-        val opened = document.presentPreviewAnimated(true)
-        if (!opened) {
-            preview = null
-            previewDelegate = null
-        }
-        return opened
     }
 }

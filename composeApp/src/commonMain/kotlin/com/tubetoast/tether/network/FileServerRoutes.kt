@@ -10,8 +10,6 @@ import com.tubetoast.tether.protocol.PeerAnnouncement
 import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.security.TrustedDeviceStore
 import com.tubetoast.tether.security.deviceIdFromPublicKey
-import com.tubetoast.tether.transfer.FailureReason
-import com.tubetoast.tether.transfer.InboundUploads
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.ReceiveEvent
@@ -24,18 +22,11 @@ import io.ktor.server.application.Application
 import io.ktor.server.application.install
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.origin
-import io.ktor.server.request.contentLength
 import io.ktor.server.request.receive
-import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.respond
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
-import io.ktor.utils.io.ByteReadChannel
-import io.ktor.utils.io.readAvailable
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.debug
@@ -43,15 +34,13 @@ import ru.pocketbyte.kydra.log.error
 import ru.pocketbyte.kydra.log.info
 import ru.pocketbyte.kydra.log.warn
 import ru.pocketbyte.kydra.log.wrapper.withTag
-import kotlin.time.TimeSource
 
 internal const val FINGERPRINT_HEADER = "X-Tether-Fingerprint"
 internal const val RECEIVER_HEADER = "X-Tether-Receiver"
 internal const val OFFSET_HEADER = "X-Tether-Offset"
 internal const val RESUME_HEADER = "X-Tether-Resume"
 internal const val UPLOAD_HEADER = "X-Tether-Upload"
-private val fingerprintPattern = Regex("[0-9a-f]{64}")
-internal const val UPLOAD_BUFFER_SIZE = 64 * 1024
+internal val fingerprintPattern = Regex("[0-9a-f]{64}")
 
 internal fun dedupFilename(leafName: String, exists: (candidate: String) -> Boolean): String {
     if (!exists(leafName)) return leafName
@@ -261,114 +250,18 @@ internal fun Application.installFileServerRoutes(
             call.respond(HttpStatusCode.OK)
         }
         post("/upload") {
-            val fingerprint = call.request.headers[FINGERPRINT_HEADER]
-            val attemptId = call.request.headers[UPLOAD_HEADER]
-            if (attemptId != null && attemptId.toLongOrNull() == null) {
-                log.warn { "rejected invalid upload id" }
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_upload_id"))
-                return@post
-            }
-            if (fingerprint != null && !fingerprintPattern.matches(fingerprint)) {
-                log.warn { "rejected invalid upload fingerprint" }
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_fingerprint"))
-                return@post
-            }
-            val rawName = call.request.rawQueryParameters["name"]
-            val relativePath = rawName?.let { PathSanitization.sanitizeRelativePath(it) }
-            if (relativePath == null) {
-                log.info { "rejected upload — invalid_relative_path" }
-                call.respond(
-                    HttpStatusCode.BadRequest,
-                    mapOf("error" to "invalid_relative_path"),
-                )
-                return@post
-            }
-            val receiver = fingerprint?.let { registry?.existingEngine(PeerIdentity(it)) }
-            val remaining = call.request.contentLength()
-            val resume = call.request.headers[RESUME_HEADER]
-            val rawOffset = call.request.headers[OFFSET_HEADER]
-            val offset = rawOffset?.toLongOrNull() ?: 0L
-            if ((resume != null || rawOffset != null) &&
-                (
-                    resume?.toLongOrNull() == null ||
-                        attemptId == null ||
-                        offset <= 0L ||
-                        (remaining != null && remaining !in 0..Long.MAX_VALUE - offset)
-                )
-            ) {
-                log.warn { "rejected invalid upload resume headers" }
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_upload_resume"))
-                return@post
-            }
-            val expected = remaining?.plus(offset)
-            val start = ReceiveEvent.Progress(relativePath, offset, expected)
-
-            suspend fun upload(attempt: InboundUploads.Attempt?): String {
-                var lost = false
-                var untracked: StoredUpload? = null
-                try {
-                    val file = attempt?.resumedFile ?: run {
-                        val storage = destinations?.storageFor(attempt?.saveLocation) ?: defaultStorage
-                        currentCoroutineContext().ensureActive()
-                        val destination = StoredUpload(storage, relativePath)
-                        if (attempt != null) attempt.attach(destination) else untracked = destination
-                        destination
-                    }
-                    currentCoroutineContext().ensureActive()
-                    return tracker.withActiveTransfer {
-                        val body = call.receiveChannel()
-                        val started = TimeSource.Monotonic.markNow()
-                        var lastReport = 0L
-                        val written = try {
-                            streamUploadBody(body, onProgress = { bytes ->
-                                val elapsed = started.elapsedNow().inWholeMilliseconds
-                                if (attempt != null && elapsed - lastReport >= 100) {
-                                    lastReport = elapsed
-                                    val rate = (bytes * 1000.0 / elapsed).toLong()
-                                    attempt.progress(start.copy(receivedBytes = offset + bytes, bytesPerSec = rate))
-                                }
-                            }) { buffer, length ->
-                                if (attempt != null) attempt.append(buffer, length) else file.write(buffer, length)
-                            }
-                        } catch (e: Exception) {
-                            lost = body.closedCause != null
-                            throw e
-                        }
-                        // CIO may close an interrupted body cleanly before Content-Length.
-                        lost = body.closedCause != null || (remaining != null && written < remaining)
-                        body.closedCause?.let { throw it }
-                        if (lost) error("FileServer: incomplete upload — got $written of $remaining bytes")
-                        val event = file.completion()
-                        if (attempt == null) {
-                            file.commit {}
-                            untracked = null
-                        } else {
-                            attempt.commit(event) { file.commit { receiver?.movedToPhotos(event.file) } }
-                        }
-                        log.info {
-                            "received '$relativePath' from $fingerprint — ${event.bytes} bytes, offset=$offset → ${event.savedPath}"
-                        }
-                        event.savedPath
-                    }
-                } catch (e: Exception) {
-                    if (attempt != null) {
-                        val failure = if (lost || e is CancellationException) {
-                            ReceiveEvent.ConnectionLost
-                        } else {
-                            ReceiveEvent.Failed(relativePath, FailureReason.ReceiverWriteFailed(500))
-                        }
-                        attempt.failed(failure)
-                    }
-                    throw e
-                } finally {
-                    untracked?.abort()
-                }
-            }
-
+            val request = UploadRequest.parse(call) ?: return@post
+            val relativePath = request.start.name
+            val receiver = request.fingerprint?.let { registry?.existingEngine(PeerIdentity(it)) }
             try {
-                if (resume != null && receiver == null) throw UploadAborted(receiverCancelled = false)
-                val path =
-                    receiver?.receiveUpload(start, attemptId?.toLong(), resume?.toLong(), ::upload) ?: upload(null)
+                if (request.resumeFrom != null && receiver == null) throw UploadAborted(receiverCancelled = false)
+                val path = if (receiver == null) {
+                    request.store(null, defaultStorage, destinations, tracker) {}
+                } else {
+                    receiver.receiveUpload(request.start, request.attemptId, request.resumeFrom) { attempt ->
+                        request.store(attempt, defaultStorage, destinations, tracker, receiver::movedToPhotos)
+                    }
+                }
                 call.respond(HttpStatusCode.OK, mapOf("savedPath" to path))
             } catch (e: UploadAborted) {
                 if (e.receiverCancelled) {
@@ -390,22 +283,4 @@ internal fun Application.installFileServerRoutes(
             }
         }
     }
-}
-
-internal suspend fun streamUploadBody(
-    input: ByteReadChannel,
-    onProgress: suspend (Long) -> Unit = {},
-    write: suspend (buffer: ByteArray, length: Int) -> Unit,
-): Long {
-    var bytes = 0L
-    val buffer = ByteArray(UPLOAD_BUFFER_SIZE)
-    while (!input.isClosedForRead) {
-        val n = input.readAvailable(buffer, 0, buffer.size)
-        if (n <= 0) break
-        currentCoroutineContext().ensureActive()
-        write(buffer, n)
-        bytes += n
-        onProgress(bytes)
-    }
-    return bytes
 }

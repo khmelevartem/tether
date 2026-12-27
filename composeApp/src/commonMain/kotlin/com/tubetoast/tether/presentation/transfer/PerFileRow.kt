@@ -72,13 +72,15 @@ fun PerFileRow(
     val accent = if (identityColor != Color.Unspecified) identityColor else null
 
     val rowModifier = if (status is PerFileStatus.Failed && isSenderSide) {
-        val peerOffline = status.reason is FailureReason.PeerUnreachable && !isOnline
-        modifier
-            .clickable(enabled = !peerOffline, onClick = { onRetryFile(status.name) })
-            .semantics {
-                role = Role.Button
-                contentDescription = failedRowSemanticLabel(status, peerName, isOnline)
+        if (isOnline) {
+            modifier
+                .clickable(role = Role.Button, onClick = { onRetryFile(status.name) })
+                .semantics { contentDescription = failedRowSemanticLabel(status) }
+        } else {
+            modifier.semantics(mergeDescendants = true) {
+                contentDescription = "${status.name}, not sent. Retry unavailable — $peerName is offline."
             }
+        }
     } else {
         modifier
     }
@@ -110,7 +112,7 @@ fun PerFileRow(
                             .padding(top = spacing.xs),
                     )
                     is PerFileStatus.Failed -> LabelText(
-                        text = failedRowHelperText(status),
+                        text = if (isSenderSide && !isOnline) "$peerName is offline." else failedRowHelperText(status),
                         color = colors.error,
                         modifier = Modifier.padding(top = spacing.xs),
                     )
@@ -125,23 +127,16 @@ fun PerFileRow(
                 )
             }
 
+            if (status is PerFileStatus.Queued) {
+                StatusIcon(
+                    icon = TablerIcons.Clock,
+                    tint = colors.textMuted,
+                    contentDescription = "Queued",
+                )
+            }
             TrailingSlot {
                 when (status) {
-                    is PerFileStatus.Queued -> {
-                        if (isSenderSide) {
-                            RowCancelButton(
-                                onClick = { onCancelFile(status.name) },
-                                contentDescription = "Cancel sending ${status.name}",
-                            )
-                        } else {
-                            StatusIcon(
-                                icon = TablerIcons.Clock,
-                                tint = colors.textMuted,
-                                contentDescription = "Queued",
-                            )
-                        }
-                    }
-                    is PerFileStatus.InProgress -> {
+                    is PerFileStatus.Queued, is PerFileStatus.InProgress -> {
                         if (isSenderSide) {
                             RowCancelButton(
                                 onClick = { onCancelFile(status.name) },
@@ -215,19 +210,13 @@ private fun StatusIcon(
     )
 }
 
-private fun failedRowSemanticLabel(
-    status: PerFileStatus.Failed,
-    peerName: String,
-    isOnline: Boolean,
-): String {
+private fun failedRowSemanticLabel(status: PerFileStatus.Failed): String {
     val name = status.name
     return when {
-        status.cancelledByUser || status.reason is FailureReason.CancelledByUser ->
+        status.cancelledByUser ->
             "$name, cancelled by you. Activate to retry."
         status.reason is FailureReason.TransferCancelled ->
             "$name, transfer cancelled. Activate to retry."
-        status.reason is FailureReason.PeerUnreachable && !isOnline ->
-            "$name, not sent. Retry unavailable — $peerName is offline."
         else ->
             "$name, not sent. Activate to retry."
     }
@@ -236,9 +225,7 @@ private fun failedRowSemanticLabel(
 private fun failedRowHelperText(status: PerFileStatus.Failed): String =
     when {
         status.cancelledByUser -> "Cancelled by you"
-        status.reason is FailureReason.CancelledByUser -> "Cancelled by you"
         status.reason is FailureReason.TransferCancelled -> "Transfer cancelled"
-        status.reason is FailureReason.PeerUnreachable -> "Peer is offline."
         status.reason is FailureReason.Unreadable -> "Couldn't read."
         status.reason is FailureReason.NetworkLost -> "Connection lost."
         status.reason is FailureReason.ReceiverWriteFailed -> "Couldn't save on receiver."
