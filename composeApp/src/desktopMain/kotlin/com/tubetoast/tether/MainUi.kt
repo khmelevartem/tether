@@ -100,10 +100,10 @@ fun main() = runBlocking {
                     container.healthMonitor.start(container.appScope)
                     val receipts = container.receiptNotifications.start { receipt ->
                         withContext(Dispatchers.Swing) {
-                            tray.post(scope, receipt.body) {
+                            tray.post(scope, receipt) { target ->
                                 window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
                                 window.toFront()
-                                container.receiptNotifications.open(receipt)
+                                container.receiptNotifications.open(receipt, target)
                             }
                         }
                     }
