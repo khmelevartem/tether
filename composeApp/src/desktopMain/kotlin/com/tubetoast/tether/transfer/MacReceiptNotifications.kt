@@ -19,7 +19,12 @@ import java.util.UUID
 private val log = KydraLog.withTag(default = "MacReceiptNotifications")
 
 internal class MacReceiptNotifications {
-    private val actions = mutableMapOf<String, (() -> Unit)?>()
+    private class Actions(
+        val open: () -> Unit,
+        val openFolder: (() -> Unit)?,
+    )
+
+    private val actions = mutableMapOf<String, Actions?>()
 
     internal fun menuBarImage(png: ByteArray, side: Double): ID {
         val data = invoke("NSData", "dataWithBytes:length:", png, png.size.toLong())
@@ -29,10 +34,11 @@ internal class MacReceiptNotifications {
         return image
     }
 
-    private fun open(source: ID) {
+    private fun open(source: ID, folder: Boolean) {
         val id = Foundation.toStringViaUTF8(invoke(source, "identifier")) ?: return
         EventQueue.invokeLater {
-            val action = actions[id] ?: return@invokeLater
+            val receipt = actions[id] ?: return@invokeLater
+            val action = (if (folder) receipt.openFolder else receipt.open) ?: return@invokeLater
             actions[id] = null
             action()
         }
@@ -42,15 +48,23 @@ internal class MacReceiptNotifications {
         fun callback(self: ID, selector: Pointer, center: ID, notification: ID): Byte = 1
     }
     private val activate = object : Callback {
-        fun callback(self: ID, selector: Pointer, center: ID, notification: ID) = open(notification)
+        fun callback(self: ID, selector: Pointer, center: ID, notification: ID) =
+            open(notification, folder = invoke(notification, "activationType").toInt() == ACTION_BUTTON_CLICKED)
     }
     private val click = object : Callback {
-        fun callback(self: ID, selector: Pointer, button: ID) = open(button)
+        fun callback(self: ID, selector: Pointer, button: ID) {
+            val event = invoke(invoke("NSApplication", "sharedApplication"), "currentEvent")
+            open(button, folder = invoke(event, "type").toInt() == RIGHT_MOUSE_UP)
+        }
     }
     private val clickSelector by lazy { Foundation.createSelector("openReceipt:") }
     private var delegate = ID.NIL
 
     private companion object {
+        const val ACTION_BUTTON_CLICKED = 2
+        const val LEFT_MOUSE_UP = 2
+        const val RIGHT_MOUSE_UP = 4
+
         // Objective-C registers a class once per process. Each active tray owns its callbacks.
         val delegateClass by lazy {
             val cls =
@@ -62,14 +76,15 @@ internal class MacReceiptNotifications {
         }
     }
 
-    suspend fun display(body: String, open: () -> Unit): AutoCloseable {
+    suspend fun display(body: String, open: () -> Unit, openFolder: (() -> Unit)?): AutoCloseable {
         val png = getDrawableResourceBytes(getSystemResourceEnvironment(), Res.drawable.icon)
-        return display(body, open) { center, notification -> deliver(center, notification, png) }
+        return display(body, open, openFolder) { center, notification -> deliver(center, notification, png) }
     }
 
     fun display(
         body: String,
         open: () -> Unit,
+        openFolder: (() -> Unit)?,
         deliver: (ID, ID) -> AutoCloseable,
     ): AutoCloseable {
         val pool = Foundation.NSAutoreleasePool()
@@ -106,9 +121,14 @@ internal class MacReceiptNotifications {
                 invoke(notification, "setIdentifier:", Foundation.nsString(id))
                 invoke(notification, "setTitle:", Foundation.nsString("Tether"))
                 invoke(notification, "setInformativeText:", Foundation.nsString(body))
-                invoke(notification, "setHasActionButton:", false)
+                invoke(notification, "setHasActionButton:", openFolder != null)
+                if (openFolder !=
+                    null
+                ) {
+                    invoke(notification, "setActionButtonTitle:", Foundation.nsString("Show in Finder"))
+                }
                 invoke(center, "setDelegate:", delegate)
-                actions[id] = open
+                actions[id] = Actions(open, openFolder)
                 icon = deliver(center, notification)
                 log.info { "Posted receipt notification" }
                 return receipt
@@ -139,6 +159,7 @@ internal class MacReceiptNotifications {
             invoke(button, "setImage:", image)
             invoke(button, "setTarget:", delegate)
             invoke(button, "setAction:", clickSelector)
+            invoke(button, "sendActionOn:", (1L shl LEFT_MOUSE_UP) or (1L shl RIGHT_MOUSE_UP))
             icon = AutoCloseable {
                 Foundation.executeOnMainThread(withAutoreleasePool = true, waitUntilDone = true) {
                     invoke(bar, "removeStatusItem:", item)
