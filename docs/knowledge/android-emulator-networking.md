@@ -29,4 +29,4 @@ Emulator `wlan0` IP is in `10.0.2.0/24`. Check with `adb shell ip addr show wlan
 
 ## Smoke-test behavior
 
-[Block 5](../../.agents/skills/smoke-test/SKILL.md#block-5-android-conditional) checks mDNS discovery and uses `adb forward` for `/health` and a standalone `/upload`. Use a physical device for a wireless send from the CLI to the discovered address.
+See [Android smoke checks](../../.agents/skills/smoke-test/SKILL.md#block-5-android-conditional).

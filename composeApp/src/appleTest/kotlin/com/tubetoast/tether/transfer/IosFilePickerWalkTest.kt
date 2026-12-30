@@ -23,6 +23,7 @@ import kotlin.test.assertTrue
 
 class IosFilePickerWalkTest {
     private val tempDirs = TempDirs(slug = "tether-walk")
+    private val picker = IosFilePicker { null }
 
     @AfterTest
     fun cleanup() = tempDirs.cleanup()
@@ -63,7 +64,6 @@ class IosFilePickerWalkTest {
         createFile("$folderPath/sub/c.dat")
 
         val folderUrl = NSURL.fileURLWithPath(folderPath)
-        val picker = IosFilePicker(viewControllerProvider = { null })
         val sources = withContext(Dispatchers.IO) { picker.walkFolderInternal(folderUrl) }
 
         val paths = sources.map { it.relativePath }.toSet()
@@ -85,7 +85,6 @@ class IosFilePickerWalkTest {
         createSymlink("$folderPath/link", externalDir)
 
         val folderUrl = NSURL.fileURLWithPath(folderPath)
-        val picker = IosFilePicker(viewControllerProvider = { null })
         val sources = withContext(Dispatchers.IO) { picker.walkFolderInternal(folderUrl) }
 
         val paths = sources.map { it.relativePath }.toSet()
@@ -104,7 +103,6 @@ class IosFilePickerWalkTest {
         createSymlink("$folderPath/link-to-file.txt", "$externalDir/target.txt")
 
         val folderUrl = NSURL.fileURLWithPath(folderPath)
-        val picker = IosFilePicker(viewControllerProvider = { null })
         val sources = withContext(Dispatchers.IO) { picker.walkFolderInternal(folderUrl) }
 
         val paths = sources.map { it.relativePath }.toSet()
@@ -123,7 +121,6 @@ class IosFilePickerWalkTest {
         createFile("$folderPath/large.bin", largeBytes)
 
         val folderUrl = NSURL.fileURLWithPath(folderPath)
-        val picker = IosFilePicker(viewControllerProvider = { null })
         val sources = withContext(Dispatchers.IO) { picker.walkFolderInternal(folderUrl) }
 
         val sizeMap = sources.associate { it.relativePath to it.sizeBytes }
@@ -138,7 +135,6 @@ class IosFilePickerWalkTest {
         createDir(folderPath)
 
         val folderUrl = NSURL.fileURLWithPath(folderPath)
-        val picker = IosFilePicker(viewControllerProvider = { null })
         val sources = withContext(Dispatchers.IO) { picker.walkFolderInternal(folderUrl) }
 
         assertTrue(sources.isEmpty(), "empty folder must yield empty list: $sources")
@@ -153,7 +149,6 @@ class IosFilePickerWalkTest {
         createFile("$folderPath/.DS_Store")
 
         val folderUrl = NSURL.fileURLWithPath(folderPath)
-        val picker = IosFilePicker(viewControllerProvider = { null })
         val sources = withContext(Dispatchers.IO) { picker.walkFolderInternal(folderUrl) }
 
         assertTrue(sources.isEmpty(), "folder with only hidden files must yield empty list: $sources")
@@ -164,7 +159,6 @@ class IosFilePickerWalkTest {
         val folder = tempDirs.newDir()
         createFile("$folder/only.txt")
         val original = NSURL.fileURLWithPath(folder)
-        val picker = IosFilePicker(viewControllerProvider = { null })
         var starts = 0
         var stops = 0
         val source = picker
@@ -194,7 +188,6 @@ class IosFilePickerWalkTest {
     fun `early exit after one of three children leaves no folder grants outstanding`() = runTest {
         val folder = tempDirs.newDir()
         repeat(3) { createFile("$folder/$it.txt") }
-        val picker = IosFilePicker(viewControllerProvider = { null })
         var starts = 0
         var stops = 0
         val sources = picker.walkFolderInternal(
@@ -219,7 +212,6 @@ class IosFilePickerWalkTest {
         val folder = tempDirs.newDir()
         createFile("$folder/a.txt")
         createFile("$folder/b.txt")
-        val picker = IosFilePicker(viewControllerProvider = { null })
         var active = 0
         val sources = picker.walkFolderInternal(
             NSURL.fileURLWithPath(folder),

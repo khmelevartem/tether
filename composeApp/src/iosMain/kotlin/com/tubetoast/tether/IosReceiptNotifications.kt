@@ -25,7 +25,7 @@ import kotlin.coroutines.suspendCoroutine
 
 private val log = KydraLog.withTag(default = "IosReceiptNotifications")
 
-class IosReceiptNotifications {
+class IosReceiptNotifications internal constructor() {
     private val center = UNUserNotificationCenter.currentNotificationCenter()
     internal val taps = Channel<ReceiptNotification>(Channel.UNLIMITED)
 

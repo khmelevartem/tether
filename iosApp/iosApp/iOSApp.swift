@@ -6,11 +6,12 @@ let sharedFilesAvailableNotification = "com.tubetoast.tether.sharedFilesAvailabl
 
 @main
 struct iOSApp: App {
-    private let notifications = IosReceiptNotifications()
+    private let notifications = IosAppContainer.companion.createReceiptNotifications()
 
     var body: some Scene {
         WindowGroup {
-            ContentView(notifications: notifications)
+            ComposeView(notifications: notifications)
+                .ignoresSafeArea()
                 .onOpenURL { _ in
                     // iPad multitasking: Tether may already be foreground when the
                     // share URL arrives, so UIApplicationDidBecomeActiveNotification

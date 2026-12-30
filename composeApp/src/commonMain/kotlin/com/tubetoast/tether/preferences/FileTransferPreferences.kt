@@ -36,9 +36,7 @@ class DefaultFileTransferPreferences(
 
     override fun observeSaveLocation(): Flow<String> =
         if (saveLocationWritable) {
-            dataStore.data.map {
-                it[KEY_SAVE_LOCATION] ?: defaultSaveLocation
-            }
+            dataStore.data.map { it[KEY_SAVE_LOCATION] ?: defaultSaveLocation }
         } else {
             flowOf(defaultSaveLocation)
         }

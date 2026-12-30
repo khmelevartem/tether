@@ -12,14 +12,3 @@ struct ComposeView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
 
-struct ContentView: View {
-    let notifications: IosReceiptNotifications
-
-    var body: some View {
-        ComposeView(notifications: notifications)
-            .ignoresSafeArea()
-    }
-}
-
-
-

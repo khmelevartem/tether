@@ -20,7 +20,7 @@ When the local device itself has no usable network, the entire list is replaced 
 
 ## Row contract
 
-Idle rows follow four cases based on reachability and pairing. A [file transfer](../file-transfer/ux-brief.md#peercard) keeps the card visible while reconnecting or displaying an error or receipt, even for an unpaired peer.
+Idle rows follow four cases based on reachability and pairing. [Transfer cards](../file-transfer/ux-brief.md#peercard) stay visible during reconnect and when showing an error or receipt, including for unpaired peers.
 
 - **Online & unpaired** — standard row. Tappable, leads to file-send.
 - **Online & paired** — standard row with the peer-identity accent (the warm copper/amber hue Tether uses for peer identity elsewhere, see [design.md](../../design.md)). Tappable, leads to file-send.

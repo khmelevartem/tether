@@ -171,7 +171,7 @@ Triggered when the underlying connection drops without a graceful end (neither s
 - Animated searching indicator — semantically: we are searching for the peer again.
 - Copy: "Reconnecting to \<peer\>… (\<countdown\>s)".
 - Each disconnect starts a fresh 15-second countdown. If it expires, the card shows Error.
-- When the transfer continues, the cards return to Active outbound and Active inbound automatically. Progress includes the bytes the receiver kept and all previously saved files.
+- The cards return to Active outbound and Active inbound when the transfer resumes from the first missing byte. Progress includes retained bytes and previously saved files.
 - If the [automatic retry limit](../../../engineering/file-transfer-wire.md#cancellation-and-reconnect) is reached, the sender’s card shows the connection loss error with [Retry] enabled while the peer is online.
 - No user action required or available in this state (no Cancel — user cannot cancel a reconnecting transfer; they can wait or the system will timeout to Error).
 - Tap on the card body is inert. If a pending outbound exists, the tap is acknowledged via the pending-outbound banner's busy-peer variant — no card-state change, pending selection preserved verbatim. Once this state resolves (back to Active outbound/inbound, or forward to Error), pending-outbound tap semantics follow that successor state.
@@ -192,7 +192,7 @@ Keep the sender's name, [Dismiss ×] and the receipt visible until dismissal or 
 
 Use the destination recorded at save time, including any renamed file. Keep the receipt on return. A cancelled system chooser leaves the receipt unchanged. If opening fails, show the error below the action with the actual location. Announce it once and clear it on success or dismissal.
 
-**Completion notification.** For a completed transfer with at least one saved file, show “Tether” and the receipt text, including any partial result. On Android, when exactly one file was saved, use its filename as the title under the system app label. A tap or primary click performs that transfer's card action, even if another transfer has since arrived. On Desktop, right-click the receipt icon in the system tray or menu bar to open the saved file's containing folder or the common folder for several files. On macOS, “Show in Finder” in the system notification opens the same folder when the action is available. If opening fails, surface the same hint in Tether. Use the Android transfer service, an iOS local notification or the Desktop system tray. Follow the [permissions strategy](../system/permissions/spec.md). If notifications are denied or unavailable, keep the full in-app receipt.
+**Completion notification.** On completion, show “Tether” and the receipt text if at least one file was saved. For one file on Android, use the filename as the title. A tap or primary click performs the original receipt’s card action and shows its failure hint if needed. On Desktop, a right-click on the tray or menu bar icon opens the file’s folder or the common folder for several files. “Show in Finder” does the same when available in a macOS notification. Keep the receipt on the card regardless of [notification permissions](../system/permissions/spec.md).
 
 #### 7. Sent (outbound complete)
 
@@ -250,13 +250,13 @@ Brief inline state. Persistent — does not self-dismiss.
 
 - Tap card body (Idle): initiates send flow (see DeviceListScreen interactions).
 - Tap card body (Active outbound / Active inbound / Connection paused / reconnecting): inert for card state. If pending outbound exists, surfaces the pending-outbound banner's busy-peer variant (see DeviceListScreen § Banners and § Interactions); pending selection preserved verbatim.
-- Tap card body (Sent / Received / Cancelled / Error) when pending outbound exists: inert for card state — the terminal layout stays put with all its affordances ([Dismiss ×], [Retry] on sender Error, [Show details →]) reachable. The pending-outbound banner switches to (or re-asserts) the terminal-display variant naming this peer; pending selection preserved verbatim. Card returns to Idle only when the user taps [Dismiss ×], at which point the banner reverts to default copy and the next card-body tap initiates the send.
+- With a pending send, terminal card taps follow the [device list interactions](#devicelistscreen-file-transfer-contributions).
 - Tap chevron `▾` (Idle collapsed): expands card to Idle (expanded).
 - Tap chevron `▴` (Idle expanded): collapses card.
 - Tap per-peer auto-send toggle (Idle expanded): flips preference immediately (no confirm dialog — preference is local to this peer).
 - Tap [i] info icon (Idle expanded): shows tooltip / popover.
 - Tap [Cancel button] (Active outbound or Active inbound): immediately cancels transfer. No confirm dialog. Both sides stop.
-- Tap the open button on a Received card to open its saved content. Tapping elsewhere on the card preserves the receipt.
+- Open saved content with the [receipt actions](#6-received-inbound-complete).
 - Tap [Dismiss × button] (Received / Sent / Error / Cancelled): clears that state; card returns to Idle.
 - Tap [Retry button] (Error, enabled): re-initiates transfer to peer with only un-received files. Card returns to Active outbound state.
 - Tap [Retry button] (Error, disabled): no action (button is non-interactive; grayed).
@@ -457,7 +457,7 @@ Each row is a single component with a stable layout across all statuses:
 - Trailing slot: the **status indicator** (one of):
   - **Queued** — clock glyph; muted tone. Sender-side: small [× button] adjacent (skip this file before it starts).
   - **In progress** — small inline progress bar or ring; shows live byte progress for the active file. Only one file is in this state at any moment per transfer direction. Sender-side: small [× button] adjacent (stop this file; sender moves on to next queued file).
-  - **Done** — checkmark. Received files also have [Open file] and [Open folder] actions. Media moved to Photos has [Open Photos] only.
+  - **Done** — checkmark. Received files have the open actions described below.
   - **Failed (sender)** — error glyph; the row also becomes the [Retry button] (the row's trailing area is tappable) with helper text inline when retry is unavailable ("\<peer\> is offline"). When the file is in Failed because the user cancelled it (per-row [× button]), the inline helper reads "Cancelled by you" instead of an error reason; [Retry] remains available.
   - **Failed (receiver)** — error glyph only; no retry affordance (receiver cannot initiate). No per-row cancel on the receiver in MVP (see Open UX questions).
   - **Retrying** — sub-state of in-progress, triggered by per-row or [Retry all →] action; visually identical to In progress.
@@ -472,7 +472,7 @@ Each row is a single component with a stable layout across all statuses:
 
 **Interactions.**
 
-- On each received Done row, [Open file] opens that saved file and [Open folder] opens its immediate parent, even for nested folders. These actions work as soon as the file is saved, including during a batch. Keep any [open failure hint](#6-received-inbound-complete) in the affected row. A failed or unfinished row has no open actions.
+- As soon as a file is saved, its row offers [Open file] and [Open folder] for its immediate parent. Media moved to Photos offers [Open Photos]. Keep any [open failure hint](#6-received-inbound-complete) in that row.
 - Tap a row with Failed status (sender side, peer reachable): re-initiates transfer of that single file. The row's trailing indicator transitions Failed → In progress (Retrying sub-state). On success the indicator becomes Done; on failure it returns to Failed with the new error inline.
 - Tap a row with Failed status when peer is offline: no-op. Inline helper visible: "\<peer\> is offline."
 - Tap a row with Queued or In progress status (the row body, not the trailing × button): no action — row body is not interactive in these statuses.
@@ -610,7 +610,7 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
 2. User taps target PeerCard body. That PeerCard is currently in Active outbound, Active inbound, or Connection paused / reconnecting (a transfer with that peer is already in flight).
 3. No card-state change. Pending selection stays held verbatim. The pending-outbound banner switches to its busy-peer variant: "\<peer\> is busy with another transfer. Your \<N\> files (\<size\>) are still ready — tap \<peer\> again when it's done, or pick a different device." The banner's content change is announced (assertive live region); keyboard focus stays on the PeerCard.
 4. From here, the user has three deterministic paths back:
-   - **Wait for the busy peer.** When the in-flight transfer reaches a terminal state (Sent / Received / Error / Cancelled — including post-Reconnecting Error), the PeerCard sits in that terminal state — it does NOT return to Idle on its own. The pending-outbound banner switches from the busy-peer variant to the terminal-display variant: "\<peer\>'s last transfer is still showing. Tap × on \<peer\>'s card to dismiss it, then tap \<peer\> again — or pick a different device." The user taps [Dismiss ×] on that PeerCard; the card returns to Idle and the banner reverts to default copy. The user taps the same PeerCard body again — now Idle — and the original pending-outbound flow proceeds from Flow 2 step 4 (LargeSelectionConfirmDialog if threshold exceeded, else card transitions to Active outbound). The user can inspect the result first. Show details, Open and sender-side Retry preserve the pending selection.
+   - **Wait for the busy peer.** When the result appears, the banner switches to the [terminal-display variant](#devicelistscreen-file-transfer-contributions). The user can inspect the result, dismiss it, then tap the same card to send as in Flow 2 step 4.
    - **Pick a different idle peer.** User taps any other Idle PeerCard. The pending-outbound banner is dismissed and the send proceeds against the newly-chosen peer per Flow 2 step 4.
    - **Abandon the send.** User taps [Cancel button] on the banner. Pending selection cleared, banner dismissed; busy peer's transfer is unaffected.
 
@@ -686,14 +686,9 @@ The drop is accepted at the window root — on any screen, not only DeviceListSc
 
 ### Flow 11 — View transfer details (per-file)
 
-1. The user finds [Show details →] on an active or completed transfer card. The iOS interruption error (Flow 9) offers only [Dismiss ×].
-2. User taps [Show details →] → TransferDetailsScreen opens. In active states, the screen renders in in-progress mode; in terminal states, the appropriate terminal layout.
-3. Flat list renders in OS-picker order; each row carries a status indicator (Queued / In progress / Done / Failed). Aggregate strip above the list summarises counts. Row positions stay stable as statuses evolve.
-4. On a completed inbound row, the user opens a file or its folder. If the OS cannot open it, the row shows where to find it.
-5. In-progress mode (sender-side per-file cancel): user taps [× button] on a Queued or In progress row → that single file is cancelled and becomes Failed with "Cancelled by you"; transfer continues with remaining files. Aggregate strip recomputes.
-6. In-progress mode (whole-transfer cancel): user taps [Cancel transfer button] in the top bar → transfer cancels immediately; screen transitions in-place to the appropriate terminal layout (no navigation away).
-7. Sender-side: user taps a Failed row → that file is re-sent; row's status transitions Failed → In progress → Done (or back to Failed). [Retry all →] CTA re-sends every Failed file at once. Row positions remain stable.
-8. User taps back → returns to DeviceListScreen; PeerCard underneath retains its current state.
+1. The user taps [Show details →] to open the [transfer details](#transferdetailsscreen).
+2. The receiver opens a saved file or its folder. The sender can skip files during the transfer and retry failures once the peer is online. Either side can cancel the active transfer.
+3. Back returns to the device list with the card’s current state.
 
 ### Flow 12 — iOS: receive media to Photos, first-time consent (iOS only)
 

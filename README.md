@@ -24,7 +24,7 @@ Requires JDK 21 (Temurin).
 
 ### Desktop CLI (debug runner)
 
-Starts the file server and mDNS discovery. Use `list` to see peers, `send <peer> <path>` to send a file and `quit` to exit. To stop an incoming transfer, type `cancel`. When several peers are sending, choose one with `cancel "My Phone"`. Files already saved stay on disk.
+Starts the file server and mDNS discovery. Available commands are listed at startup.
 
 ```bash
 # first time — build the uber JAR and install the wrapper to ~/.local/bin
@@ -52,7 +52,6 @@ Logs (off by default on the CLI): `TETHER_LOG_DEBUG=true tether` or `-Dtether.lo
 Example session:
 ```
 > send Phone /tmp/photo.jpg
-[send] 12.3 MB / 50.0 MB  3.4 MB/s  (1/1 photo.jpg)
 [send] done — 1/1 sent
 ```
 

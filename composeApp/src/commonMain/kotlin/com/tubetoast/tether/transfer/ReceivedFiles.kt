@@ -26,9 +26,9 @@ sealed interface OpenTarget {
             if (files.isEmpty()) return null
             if (files.all { it.inPhotos }) return Photos
             if (files.any { it.inPhotos }) return Details
-            val paths = files.mapNotNull { it.savedPath }
-            if (paths.size != files.size) return null
-            if (files.size == 1) return File(paths.single(), files.single().savedFolders.lastOrNull())
+            val firstFile = files.first()
+            if (files.size == 1) return firstFile.savedPath?.let { File(it, firstFile.savedFolders.lastOrNull()) }
+            if (files.any { it.savedPath == null }) return null
             val folders = files.map { it.folders() }
             val first = folders.first()
             val depth = first.indices.takeWhile { i -> folders.all { it.getOrNull(i) == first[i] } }.size

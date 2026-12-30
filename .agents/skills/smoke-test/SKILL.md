@@ -174,15 +174,9 @@ Sends `name RenamedA` to A via stdin; B must see the new name via mDNS republish
 
 Run: `./block-5-android.sh`
 
-SKIP when no device is connected. With multiple devices, set `ANDROID_SERIAL` to the intended target before running the skill.
+Skip when no ADB device is connected. With multiple devices, set `ANDROID_SERIAL`.
 
-1. Build the debug APK and install it on the selected device.
-2. Launch Tether and poll its logs up to 12 times for the server port and NSD registration. Stop polling early if both appear. After the last poll, proceed if the server port is known.
-3. Read the device’s Wi-Fi address.
-4. Check `/health` over Wi-Fi on a physical device or via `adb forward` on a [NAT emulator](../../../docs/knowledge/android-emulator-networking.md).
-5. Check that CLI A lists the Android peer. Report the elapsed time from the end of startup polling to this check, including the address lookup and health check.
-6. Send via CLI over Wi-Fi on a physical device. On a NAT emulator, test standalone `/upload` via `adb forward`. Verify the received bytes in the selected folder, which defaults to `Download/Tether`. A document provider outside ADB-visible storage requires manual verification.
-7. `force-stop`.
+Verify `/health`, discovery by CLI A, and a byte-identical copy of the file in the selected folder. Use CLI `send` over Wi-Fi on a phone. On a [NAT emulator](../../../docs/knowledge/android-emulator-networking.md), check `/health` and standalone `/upload` via `adb forward`. Verify delivery manually when the selected provider is outside ADB-visible storage.
 
 ### Block 6.1: iOS simulator runtime
 
@@ -203,18 +197,9 @@ iOS cleanup — in Block 8.
 
 Run: `./block-6.2-ios-receive.sh`
 
-Prerequisite chain: `0 → 2 → 6.1 → 6.2` (CLI A alive, iOS app launched and discovered).
+The text file must be byte-identical in Documents. Inspect the screenshot printed by `CHECK` for a receipt naming CLI A and showing one file. Report the card separately. If a prompt obscures it, dismiss the prompt and rerun the block.
 
-1. Pre-grants `photos-add` via `xcrun simctl privacy … grant photos-add` so the OS Photos save is not prompt-blocked.
-2. Sends three files from CLI A to the iOS peer:
-   - A `.txt` (non-media) — reads the iOS peer name from `$SMOKE_DIR/ios-name.txt` (written by block-6.1), sends via FIFO.
-   - A `.jpg` (1×1 real JPEG generated via Python + sips) — UTType classifies it as `public.image`.
-   - A `.mp4` (1-second H.264 test clip generated via `ffmpeg`) — UTType classifies it as `public.movie`. SKIP if `ffmpeg` is absent.
-3. Assertions:
-   - **`.txt` PASS** — file is present at `<container>/Documents/<name>` and byte-identical to source.
-   - **Received card** — inspect the screenshot at the path printed by `CHECK` after the text transfer. Verify that CLI A’s card shows one received file and names the sender. Report the card result separately from the file check. If a prompt obscures the card, dismiss it and rerun the block.
-   - **`.jpg` PASS** — file is **absent** from `<container>/Documents/` after a settle period (moved to Photos), and the iOS app log shows `Tether.PhotosSave … saved` for it. If `Tether.PhotosSave` does not surface via `simctl spawn log show` (KydraLog may not route to os_log on simulator), the block falls back to asserting absence alone and notes the log-line is inferred.
-   - **`.mp4` PASS / SKIP** — file is **absent** from `<container>/Documents/` (moved to Photos), same log/inferred fallback as `.jpg`. SKIP if `ffmpeg` was unavailable.
+The block pre-grants Photos access. The JPEG and H.264 video must leave Documents and have a Photos-save log entry when available. Report whether the move was confirmed or inferred from file absence. The video check skips when `ffmpeg` is unavailable.
 
 ### Block 7: Graceful quit of instance A — and `lastExit` propagation
 
@@ -230,7 +215,7 @@ Checks exit code = 0 (last send was AllSent after the retry scenario). The exit 
 
 Run: `./block-8-cleanup.sh` — **always**.
 
-Stops this worktree’s CLI instances, keepers and Desktop UI, including processes left behind after a startup timeout. Removes the run’s scratch directory and only its own received files from Downloads. On the selected Android device, removes the test files after verifying their contents and stops Tether. Terminates Tether on the selected iOS simulator.
+Cleans up this worktree’s processes, scratch directory and received test files. On Android, only byte-identical test files on the selected device are removed.
 
 ## Report format
 
