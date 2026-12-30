@@ -190,9 +190,16 @@ Keep the sender's name, [Dismiss ×] and the receipt visible until dismissal or 
 | Only media moved to Photos | Open Photos | Photos library |
 | Both Files and Photos | Show details only | Individual actions in the list |
 
-Use the destination recorded at save time, including any renamed file. Keep the receipt on return. A cancelled system chooser leaves the receipt unchanged. If opening fails, show the error below the action with the actual location. Announce it once and clear it on success or dismissal.
+Use the destination recorded at save time, including any renamed file. Keep the receipt when the user returns or cancels the system chooser.
 
-**Completion notification.** On completion, show “Tether” and the receipt text if at least one file was saved. For one file on Android, use the filename as the title. A tap or primary click performs the original receipt’s card action and shows its failure hint if needed. On Desktop, a right-click on the tray or menu bar icon opens the file’s folder or the common folder for several files. “Show in Finder” does the same when available in a macOS notification. Keep the receipt on the card regardless of [notification permissions](../system/permissions/spec.md).
+If opening fails, show the error below the action with the actual location. Announce it once and clear it on success or dismissal.
+
+**Completion notification.** Show it when the transfer ends with at least one saved file.
+
+- **Content.** Use “Tether” as the title and the receipt text as the body. On Android, use the filename as the title when exactly one file was saved.
+- **Primary action.** A tap or primary click runs the original receipt’s card action. Show the same failure hint if needed.
+- **Desktop folder shortcut.** Right-click the tray or menu bar icon to open the file’s folder or the common folder for several files. “Show in Finder” in a macOS notification does the same when available.
+- **Permissions.** Keep the receipt on the card regardless of [notification permissions](../system/permissions/spec.md).
 
 #### 7. Sent (outbound complete)
 
