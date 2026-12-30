@@ -139,12 +139,12 @@ The card expanded to reveal per-peer settings.
 Card swells. Transfer in progress from this device to the peer.
 
 - Peer name (top row).
-- Progress bar advancing proportionally to total bytes transferred.
+- Progress bar advancing proportionally to total bytes transferred. Use the [receiver’s byte count](../../../engineering/file-transfer-wire.md#cancellation-and-reconnect) when available.
 - Current filename (one line, center-truncated with ellipsis).
 - Progress copy: "X.X MB of Y.Y MB".
 - Transfer speed: "3.2 MB/s" (shows "Calculating…" for first ~3 s).
 - **Preparing.** Some files (e.g. photos picked from the gallery) need a brief preparation before sending. While a file is being prepared the progress bar is indeterminate and the speed slot reads "Preparing…" instead of "Calculating…"; it switches to the normal proportional bar once the file starts sending.
-- Both progress copy and speed are always shown — not one or the other.
+- **Waiting for receiver.** When the current file reaches its known size, keep the byte count and show "Waiting for receiver…" in the speed slot until the receiver confirms the save.
 - Skip-count badge (appears only when ≥1 file skipped): muted-tone secondary badge: "\<N\> files skipped".
 - A [Show details →] button opens TransferDetailsScreen in its in-progress mode (live view of files-received-so-far). Optional drill-down for large batches; the card remains the primary surface.
 - [Cancel button] in the trailing position (explicitly a button, visually distinct, labeled "Cancel").
@@ -463,15 +463,15 @@ Each row is a single component with a stable layout across all statuses:
 - Filename (one line, center-truncated with ellipsis) + size beneath in muted tone (size shown for all statuses except files that never began transferring, where size may not be known — in that case omit).
 - Trailing slot: the **status indicator** (one of):
   - **Queued** — clock glyph; muted tone. Sender-side: small [× button] adjacent (skip this file before it starts).
-  - **In progress** — small inline progress bar or ring; shows live byte progress for the active file. Only one file is in this state at any moment per transfer direction. Sender-side: small [× button] adjacent (stop this file; sender moves on to next queued file).
-  - **Done** — checkmark. Received files have the open actions described below.
+  - **In progress** — small inline progress bar or ring for the active file. Only one file is in this state per transfer direction. Sender-side, show the [waiting label](#3-active-outbound-sending) in place of the bar once the byte count reaches the file size. Keep the [× button] available to stop this file and move to the next queued file.
+  - **Done** — checkmark after the save is confirmed. Received files have the open actions described below.
   - **Failed (sender)** — error glyph; the row also becomes the [Retry button] (the row's trailing area is tappable) with helper text inline when retry is unavailable ("\<peer\> is offline"). When the file is in Failed because the user cancelled it (per-row [× button]), the inline helper reads "Cancelled by you" instead of an error reason; [Retry] remains available.
   - **Failed (receiver)** — error glyph only; no retry affordance (receiver cannot initiate). No per-row cancel on the receiver in MVP (see Open UX questions).
   - **Retrying** — sub-state of in-progress, triggered by per-row or [Retry all →] action; visually identical to In progress.
 
 **States.**
 
-- **In-progress:** the row of the active file shows the In progress trailing indicator with live byte progress; queued files show Queued; finished files show Done. As each file finishes, its trailing indicator transitions Queued → In progress → Done; the row's position in the list does not change. The aggregate header strip recomputes live. When the underlying transfer reaches a terminal state while this screen is open, the screen transitions in-place: no In progress indicator remains, [Cancel transfer button] disappears, failed-row affordances become live. The user is never navigated away involuntarily.
+- **In-progress:** the row of the active file shows the In progress indicator; queued files show Queued; finished files show Done. As each file finishes, its indicator transitions Queued → In progress → Done; the row's position in the list does not change. The aggregate header strip recomputes live. When the underlying transfer reaches a terminal state while this screen is open, the screen transitions in-place: no In progress indicator remains, [Cancel transfer button] disappears, failed-row affordances become live. The user is never navigated away involuntarily.
 - **Terminal — all success:** every row shows Done. No retry affordances. The aggregate strip shows the full count without a failure suffix.
 - **Terminal — partial:** mix of Done and Failed rows. Sender side: per-row retry on each Failed row + [Retry all →] CTA at top of list. Receiver side: Failed rows are non-interactive (no retry).
 - **Terminal — all failed:** every row Failed. Sender side: [Retry all →] CTA visible at top.
@@ -512,7 +512,7 @@ Each row is a single component with a stable layout across all statuses:
 - Back affordance semantic label: "Back to device list".
 - Keep focus on the same row when its status changes. On Desktop, Tab visits the row actions in reading order. Enter or Space activates the focused action.
 - Announce "\<filename\>, \<size\>, received", then separate buttons "Open \<filename\>" and "Open folder containing \<filename\>", or "Open Photos".
-- File row, status In progress: role `text`; status description "in progress, \<percent\> percent".
+- File row, status In progress: expose the progress bar value or the waiting-for-confirmation label.
 - File row, status Queued: role `text`; status description "queued".
 - File row, status Failed (sender, peer reachable): role `button`; semantic label "\<filename\>, not sent. Activate to retry.".
 - File row, status Failed (sender, peer offline): role `text`; semantic label "\<filename\>, not sent. Retry unavailable — \<peer\> is offline.".
@@ -749,7 +749,7 @@ Tether requests sleep prevention while sending or receiving. Normal sleep settin
 7. **Pending-outbound banner** — non-dismissible strip above peer-cards; persistent until peer chosen or [Cancel button] tapped; no self-dismiss. Carries two copy variants asserted on top of the default copy: a **busy-peer variant** when the user taps a PeerCard already in an active or reconnecting state while pending files are held, and a **terminal-display variant** when the user taps (or holds pending against) a PeerCard sitting in a terminal state (Sent / Received / Error / Cancelled) that has not yet been dismissed.
 8. **iOS foreground constraint banner** — persistent non-dismissible system-style banner informing the user to keep Tether open during transfers; iOS only.
 9. **Current-file label** — one-line center-truncated filename display. Used on PeerCard Active states.
-10. **Progress and speed label pair** — "X.X MB of Y.Y MB" and "3.2 MB/s" shown together; always both visible during active transfer.
+10. **Transfer progress labels** — byte count paired with speed or the [current transfer status](#3-active-outbound-sending).
 11. **Skip-count badge** — muted-tone secondary badge showing running file-skip count. Used on PeerCard Active outbound.
 12. **Picker chooser sheet (mobile)** — bottom sheet with three tappable source options (Photos / Files / Folder). Android + iOS only.
 13. **Large-selection confirm dialog** — destructive-default modal dialog with real file count and size; "Don't show again" checkbox; default focus on [Cancel button]. Applies on all platforms wherever a selection exceeds the threshold.

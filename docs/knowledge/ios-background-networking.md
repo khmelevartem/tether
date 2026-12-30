@@ -8,13 +8,13 @@ The iOS background story is a hard architectural fork, not a tuning knob.
 
 ## What Tether's transport does today
 
-A Ktor CIO HTTP server bound to a raw listening TCP socket on every device, discovered via mDNS/Bonjour. The same stack runs on every platform — sender and receiver, Android, iOS, macOS, Desktop JVM. Files move as streaming multipart `POST /upload`.
+A Ktor CIO HTTP server listens on every device and advertises its port via mDNS. Files move as [streamed HTTP uploads](../engineering/file-transfer-wire.md#upload).
 
-This works **only while the process owns its network resources**. On iOS, suspended apps don't.
+On iOS, Tether withdraws its Bonjour registration and closes the listener when it enters the background. On return it starts a fresh listener and advertises the port it bound.
 
 ## Hard iOS constraints (what cannot be done)
 
-1. **Arbitrary listening TCP sockets are not permitted in the background.** Once the app suspends (~30 s after backgrounding, or immediately on screen lock if no foreground audio/location/voip session is active), the kernel tears down the listener and any in-flight TCP connections owned by the process. No public entitlement opens this up.
+1. **A suspended app cannot serve incoming connections.** iOS may also reclaim resources from listening and connected sockets while the app is suspended. [Apple TN2277](https://developer.apple.com/library/archive/technotes/tn2277/_index.html)
 2. **No FGS analogue.** There is no iOS equivalent of Android's foreground service. The `UIBackgroundModes` keys are use-case-specific:
    - `voip` — deprecated for general background networking, App Review rejects misuse.
    - `audio` — requires an active audio session producing real audio; muting and pretending is App Review reject material.
@@ -63,7 +63,7 @@ A path exists for the narrow case of **iOS sender → non-iOS receiver in backgr
 
 **iOS operates foreground-active only, on both sender and receiver.** The user keeps Tether visible (or at least frontmost) for transfers to start and continue. Screen lock during a transfer interrupts it.
 
-This is documented in `docs/product/features/file-transfer/spec.md` as the iOS platform note. It is not a temporary bug; it follows directly from iOS's network sandbox.
+See the [iOS transfer spec](../product/features/file-transfer/spec.md#ios).
 
 ## What Tether explicitly does NOT do on iOS (Post-MVP, conditional)
 
@@ -81,7 +81,7 @@ The closest open-source architectural analog — LocalSend, a Flutter-based cros
 
 ## Testing caveat: simulator ≠ device
 
-Earlier tests observed immediate loss of reception in Simulator and about 30 s of continued execution on a physical device after backgrounding or screen lock. Tether applies its own [reconnect deadline](../engineering/file-transfer-wire.md#cancellation-and-reconnect) to tracked inbound transfers, even while iOS still runs the app.
+Verify listener restart and the [reconnect window](../engineering/file-transfer-wire.md#cancellation-and-reconnect) by locking and unlocking a physical iPhone during a receive.
 
 ## References
 
@@ -89,5 +89,5 @@ Earlier tests observed immediate loss of reception in Simulator and about 30 s o
 - [LocalSend issue #1468 — iOS/iPadOS run in background](https://github.com/localsend/localsend/issues/1468) — prior art for the same architectural conclusion.
 - `docs/knowledge/apple-platform.md` — iOS Local Network Privacy and ObjC delegate GC issues, both also affect Tether's foreground transport.
 - `docs/knowledge/android-fgs.md` — symmetric problem on Android, and its solution (FGS), for contrast.
-- `composeApp/src/iosMain/kotlin/com/tubetoast/tether/MainViewController.kt` — current foreground-tied startup of `FileServer` and `MdnsDiscovery`.
+- [iOS foreground lifecycle wiring](../../composeApp/src/iosMain/kotlin/com/tubetoast/tether/MainViewController.kt).
 - `iosApp/iosApp/Info.plist` — currently declares only `NSLocalNetworkUsageDescription` + `NSBonjourServices`; no `UIBackgroundModes`. Reflects the MVP decision.

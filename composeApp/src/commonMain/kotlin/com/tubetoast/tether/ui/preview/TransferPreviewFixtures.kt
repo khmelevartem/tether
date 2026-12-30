@@ -229,6 +229,15 @@ object TransferPreviewFixtures {
 
     val perFileQueued = PerFileStatus.Queued("document.pdf", 2_097_152L)
     val perFileInProgress = PerFileStatus.InProgress("photo_large.jpg", 10_485_760L, 3_145_728L)
+    val perFileWaitingForReceiver = perFileInProgress.copy(bytesDone = requireNotNull(perFileInProgress.size))
+    val activeOutboundWaitingForReceiver = activeOutbound.copy(
+        currentFile = perFileWaitingForReceiver.name,
+        currentIndex = 0,
+        totalFiles = 1,
+        sentBytes = perFileWaitingForReceiver.bytesDone,
+        totalBytes = perFileWaitingForReceiver.size,
+        perFile = listOf(perFileWaitingForReceiver),
+    )
     val perFileDone = PerFileStatus.Done("report.docx", 524_288L)
     val perFileFailedRetryable = PerFileStatus.Failed("presentation.pptx", 5_242_880L, FailureReason.PeerUnreachable)
     val perFileFailedOffline = PerFileStatus.Failed("archive.zip", 104_857_600L, FailureReason.PeerUnreachable)

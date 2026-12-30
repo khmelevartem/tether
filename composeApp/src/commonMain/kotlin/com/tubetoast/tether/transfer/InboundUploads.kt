@@ -25,6 +25,12 @@ internal class InboundUploads(
 
     val currentAttemptRetired: Boolean get() = current?.id in retired
 
+    fun activeBytes(attemptId: Long?): Long? {
+        val upload = current ?: return null
+        if (attemptId == null || attemptId != upload.id || attemptId in retired || !upload.owner.isActive) return null
+        return file?.bytesWritten ?: upload.start.receivedBytes
+    }
+
     suspend fun reset(receiverCancelled: Boolean) {
         retired.clear()
         discard(receiverCancelled)

@@ -222,7 +222,8 @@ internal fun Application.installFileServerRoutes(
                 log.warn { "interrupted transfer from $fingerprint" }
                 call.respond(HttpStatusCode.RequestTimeout, mapOf("error" to "transfer_expired"))
             } else {
-                if (reconnect) call.response.headers.append(OFFSET_HEADER, checkpoint.offset.toString())
+                val offset = if (reconnect) checkpoint.offset else checkpoint.activeBytes
+                offset?.let { call.response.headers.append(OFFSET_HEADER, it.toString()) }
                 log.debug { "transfer-status from $fingerprint — $checkpoint, reconnect=$reconnect" }
                 call.respond(HttpStatusCode.OK, mapOf("received" to checkpoint.received))
             }

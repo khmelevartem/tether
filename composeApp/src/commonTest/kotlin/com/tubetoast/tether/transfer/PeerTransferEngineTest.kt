@@ -156,6 +156,24 @@ class PeerTransferEngineTest {
     }
 
     @Test
+    fun `regular status samples only its active upload without retiring it`() = runTest {
+        val engine = engineInActiveInbound()
+        engine.receiveUpload(ReceiveEvent.Progress("file", 0L, 4L), attemptId = 1L) {
+            it.attach(PartialFile())
+            assertEquals(TransferCheckpoint(0, activeBytes = 0L), engine.checkpoint(attemptId = 1L))
+
+            it.append(byteArrayOf(1, 2), 2)
+            assertEquals(TransferCheckpoint(0, activeBytes = 2L), engine.checkpoint(attemptId = 1L))
+            assertEquals(TransferCheckpoint(0), engine.checkpoint(attemptId = 2L))
+            assertEquals(TransferCheckpoint(0), engine.checkpoint())
+
+            it.append(byteArrayOf(3, 4), 2)
+            it.commit(ReceiveEvent.FileCompleted("file", "/file", 4L)) {}
+        }
+        assertEquals(TransferCheckpoint(1), engine.checkpoint(attemptId = 1L))
+    }
+
+    @Test
     fun `sender skipping the last file after a checkpoint closes the receipt immediately`() = runTest {
         for (saved in 0..1) {
             val engine = buildEngine(scope = backgroundScope)

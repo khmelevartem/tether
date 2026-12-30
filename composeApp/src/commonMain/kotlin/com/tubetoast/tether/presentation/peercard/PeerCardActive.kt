@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,10 +21,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewParameter
+import com.tubetoast.tether.presentation.transfer.WAITING_FOR_RECEIVER
+import com.tubetoast.tether.presentation.transfer.waitingForReceiver
 import com.tubetoast.tether.protocol.Device
 import com.tubetoast.tether.transfer.ByteFormatting
 import com.tubetoast.tether.transfer.PeerTransferState
 import com.tubetoast.tether.ui.designsystem.Button
+import com.tubetoast.tether.ui.designsystem.LabelText
 import com.tubetoast.tether.ui.designsystem.NumericText
 import com.tubetoast.tether.ui.designsystem.ProgressBar
 import com.tubetoast.tether.ui.designsystem.TitleText
@@ -74,6 +78,8 @@ internal fun PeerCardActiveOutbound(
         titlePrefix = null,
         progress = cardProgress.progress,
         preparing = state is PeerTransferState.ActiveOutbound.Preparing,
+        waitingForReceiver = state is PeerTransferState.ActiveOutbound.Sending &&
+            state.perFile.getOrNull(state.currentIndex)?.waitingForReceiver == true,
         indeterminate = cardProgress.indeterminate,
         currentFile = currentFile,
         sentBytes = sentBytes,
@@ -143,6 +149,7 @@ private fun ActiveCardShell(
     showDetailsDescription: String,
     modifier: Modifier = Modifier,
     preparing: Boolean = false,
+    waitingForReceiver: Boolean = false,
     indeterminate: Boolean = false,
 ) {
     val spacing = TetherTheme.spacing
@@ -204,23 +211,28 @@ private fun ActiveCardShell(
 
             Spacer(Modifier.height(spacing.xs))
 
-            Row(modifier = Modifier.fillMaxWidth()) {
-                val sentFormatted = ByteFormatting.formatSize(sentBytes)
-                val totalFormatted = totalBytes?.let { ByteFormatting.formatSize(it) }
-                NumericText(
-                    text = if (totalFormatted != null) "$sentFormatted of $totalFormatted" else sentFormatted,
-                    color = colors.textMuted,
-                    modifier = Modifier.weight(1f),
-                )
-                val statusText = when {
-                    bytesPerSec != null -> "${ByteFormatting.formatSize(bytesPerSec)}/s"
-                    preparing -> "Preparing…"
-                    else -> "Calculating…"
+            val sentFormatted = ByteFormatting.formatSize(sentBytes)
+            val totalFormatted = totalBytes?.let { ByteFormatting.formatSize(it) }
+            val byteCountText = if (totalFormatted != null) "$sentFormatted of $totalFormatted" else sentFormatted
+            if (waitingForReceiver) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
+                ) {
+                    NumericText(text = byteCountText, color = colors.textMuted)
+                    LabelText(text = WAITING_FOR_RECEIVER, modifier = Modifier.align(Alignment.CenterVertically))
                 }
-                NumericText(
-                    text = statusText,
-                    color = colors.textMuted,
-                )
+            } else {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    NumericText(text = byteCountText, color = colors.textMuted, modifier = Modifier.weight(1f))
+                    val statusText = when {
+                        bytesPerSec != null -> "${ByteFormatting.formatSize(bytesPerSec)}/s"
+                        preparing -> "Preparing…"
+                        else -> "Calculating…"
+                    }
+                    NumericText(text = statusText, color = colors.textMuted)
+                }
             }
         }
 
@@ -265,6 +277,17 @@ private fun PreviewActiveOutbound(@PreviewParameter(Themes::class) dark: Boolean
     PreviewSurface(darkTheme = dark) {
         PeerCardActiveOutbound(
             state = TransferPreviewFixtures.activeOutbound,
+            device = TransferPreviewFixtures.device,
+            callbacks = previewCardCallbacks(),
+        )
+    }
+
+@Preview(name = "PeerCardActiveOutbound — waiting for receiver")
+@Composable
+private fun PreviewActiveOutboundWaitingForReceiver(@PreviewParameter(Themes::class) dark: Boolean) =
+    PreviewSurface(darkTheme = dark) {
+        PeerCardActiveOutbound(
+            state = TransferPreviewFixtures.activeOutboundWaitingForReceiver,
             device = TransferPreviewFixtures.device,
             callbacks = previewCardCallbacks(),
         )

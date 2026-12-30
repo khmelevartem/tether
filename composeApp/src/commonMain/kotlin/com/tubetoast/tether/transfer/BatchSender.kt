@@ -41,7 +41,8 @@ class PeerUnreachableException(
 
 /** One instance per batch attempt. */
 class BatchSender(
-    private val sendOne: suspend (FileSource, offset: Long, onProgress: (Long, Long?) -> Unit) -> Unit,
+    private val sendOne:
+        suspend (FileSource, offset: Long, onProgress: (copiedBytes: Long, receiverBytes: Long?) -> Unit) -> Unit,
     private val connectionMonitor: ConnectionMonitor,
     private val reconnectionTimeout: Duration = ReconnectionTimeout.DEFAULT,
     private val progressThrottle: Duration = 100.milliseconds,
@@ -183,6 +184,7 @@ class BatchSender(
 
             val rate = BytesPerSecondMovingAverage(timeSource = timeSource)
             var bytesDone = offset
+            var copiedBytes = offset
             var dropDetected = false
             // Sources that materialize on read (iOS photos) show a "preparing" phase until the
             // first byte flows, so the export gap is not mistaken for a stalled transfer.
@@ -194,11 +196,15 @@ class BatchSender(
             val perFileFailure: FailureReason? = try {
                 coroutineScope {
                     val sendJob = launch {
-                        sendOne(src, offset) { done, _ ->
-                            preparing = false
-                            bytesDone = done
-                            rate.record(bytesDone - offset)
-                            perFile[i] = PerFileStatus.InProgress(src.name, src.sizeBytes, bytesDone)
+                        sendOne(src, offset) { copied, received ->
+                            copiedBytes = copied
+                            if (copied > offset) preparing = false
+                            val visible = (received ?: copied).coerceIn(offset, copied)
+                            if (visible > bytesDone) {
+                                bytesDone = visible
+                                rate.record(bytesDone - offset)
+                                perFile[i] = PerFileStatus.InProgress(src.name, src.sizeBytes, bytesDone)
+                            }
                         }
                     }
                     val attempt = SendAttempt(src.name, sendJob)
@@ -246,7 +252,7 @@ class BatchSender(
                 val confirmed = perFile.count { it is PerFileStatus.Done }
                 val checkpoint = reconnect(confirmed, lastSending, emit)
                 if (checkpoint?.received == confirmed &&
-                    checkpoint.offset in offset..minOf(bytesDone, src.sizeBytes ?: Long.MAX_VALUE)
+                    checkpoint.offset in offset..minOf(copiedBytes, src.sizeBytes ?: Long.MAX_VALUE)
                 ) {
                     offset = checkpoint.offset
                     return@repeat
@@ -259,7 +265,7 @@ class BatchSender(
 
             (src as? ConfirmableFileSource)?.confirmDelivered()
             perFile[i] = PerFileStatus.Done(src.name, src.sizeBytes)
-            return bytesDone
+            return copiedBytes
         }
         return null
     }

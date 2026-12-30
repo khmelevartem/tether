@@ -34,12 +34,15 @@ import io.ktor.utils.io.core.Closeable
 import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.debug
 import ru.pocketbyte.kydra.log.error
@@ -131,9 +134,11 @@ open class FileClient(
             when (response.status) {
                 HttpStatusCode.OK -> {
                     val count = response.body<Map<String, Int>>().getValue("received")
-                    val offset = response.headers[OFFSET_HEADER]?.toLong() ?: 0L
+                    val rawOffset = response.headers[OFFSET_HEADER]
+                    val offset = if (reconnect) rawOffset?.toLong() ?: 0L else 0L
                     require(count >= 0 && offset >= 0)
-                    TransferCheckpoint(count, offset)
+                    val activeBytes = rawOffset?.toLongOrNull()?.takeIf { !reconnect && it >= 0L }
+                    TransferCheckpoint(count, offset, activeBytes)
                 }
                 HttpStatusCode.NoContent -> null
                 HttpStatusCode.Conflict -> throw ReceiverCancelledException()
@@ -192,6 +197,7 @@ open class FileClient(
         fileName: String,
         totalBytes: Long? = null,
         upload: Upload? = null,
+        onTrackedProgress: ((copiedBytes: Long, receiverBytes: Long?) -> Unit)? = null,
         onProgress: ((bytesTransferred: Long, totalBytes: Long?) -> Unit)? = null,
     ): SendResult {
         val offset = upload?.offset ?: 0L
@@ -200,7 +206,7 @@ open class FileClient(
             "sending '$fileName' from byte $offset (${remaining ?: "unknown"} remaining) → ${device.host}:${device.port}"
         }
         return try {
-            sendWithWatchdog(device, channel, fileName, remaining, upload) { sent ->
+            sendWithWatchdog(device, channel, fileName, remaining, upload, onTrackedProgress) { sent ->
                 onProgress?.invoke(offset + sent, totalBytes)
             }
         } catch (_: ReceiverCancelledException) {
@@ -230,12 +236,18 @@ open class FileClient(
         fileName: String,
         remainingBytes: Long?,
         upload: Upload?,
+        onTrackedProgress: ((copiedBytes: Long, receiverBytes: Long?) -> Unit)?,
         onProgress: (Long) -> Unit,
     ): SendResult = coroutineScope {
-        val bytesSent = MutableStateFlow(0L)
+        val offset = upload?.offset ?: 0L
+        val progressLock = Mutex()
+        var copiedBytes = offset
+        var receiverBytes = offset.takeIf { senderFingerprint != null && upload != null }
+        var hasReceiverProgress = false
         val pipe = ByteChannel(autoFlush = true)
         val watchdog = launch {
-            var lastBytesSent = 0L
+            var lastCopiedBytes = offset
+            var lastReceiverBytes = offset
             var stallTicks = 0
             var tracked = senderFingerprint != null
             val timeoutTicks = noProgressTimeout.inWholeSeconds.coerceAtLeast(1)
@@ -244,26 +256,51 @@ open class FileClient(
                 // CIO may keep streaming the body before reading an early HTTP rejection.
                 if (tracked) {
                     try {
-                        tracked = transferStatus(device, reconnect = false, attemptId = upload?.id) != null
+                        val status = transferStatus(device, reconnect = false, attemptId = upload?.id)
+                        tracked = status != null
+                        progressLock.withLock {
+                            val previous = receiverBytes
+                            val sample = status?.activeBytes
+                            if (sample != null && sample in offset..copiedBytes) {
+                                hasReceiverProgress = true
+                                receiverBytes = maxOf(receiverBytes ?: offset, sample)
+                            } else if (sample == null && !hasReceiverProgress) {
+                                receiverBytes = null
+                            }
+                            if (receiverBytes != previous) {
+                                onTrackedProgress?.invoke(copiedBytes, receiverBytes)
+                            }
+                        }
                     } catch (_: PeerUnreachableException) {
-                        if (bytesSent.value == lastBytesSent) throw UploadInterruptedException("Receiver unreachable")
+                        if (progressLock.withLock { copiedBytes == lastCopiedBytes }) {
+                            throw UploadInterruptedException("Receiver unreachable")
+                        }
                     }
                 }
-                val currentBytesSent = bytesSent.value
-                if (currentBytesSent != lastBytesSent) {
-                    lastBytesSent = currentBytesSent
-                    stallTicks = 0
-                } else if (lastBytesSent > 0L) {
-                    stallTicks++
-                    if (stallTicks >= timeoutTicks) {
-                        error("no upload progress for $noProgressTimeout")
+                progressLock.withLock {
+                    if (copiedBytes != lastCopiedBytes || (receiverBytes ?: offset) > lastReceiverBytes) {
+                        lastCopiedBytes = copiedBytes
+                        lastReceiverBytes = receiverBytes ?: offset
+                        stallTicks = 0
+                    } else if (lastCopiedBytes > offset) {
+                        stallTicks++
+                        if (stallTicks >= timeoutTicks) error("no upload progress for $noProgressTimeout")
                     }
                 }
             }
         }
         val copyJob = launch {
             copyWithProgress(channel, pipe, fileName, remainingBytes) { sent ->
-                bytesSent.value = sent
+                // A reconnect can confirm this write even when cancellation races its publication.
+                if (!progressLock.tryLock()) {
+                    withContext(NonCancellable) { progressLock.lock() }
+                }
+                try {
+                    copiedBytes = offset + sent
+                    onTrackedProgress?.invoke(copiedBytes, receiverBytes)
+                } finally {
+                    progressLock.unlock()
+                }
                 onProgress(sent)
             }
         }
@@ -340,7 +377,7 @@ private suspend fun copyWithProgress(
     destination: ByteChannel,
     fileName: String,
     remainingBytes: Long?,
-    onProgress: (Long) -> Unit,
+    onProgress: suspend (Long) -> Unit,
 ) {
     val buffer = ByteArray(COPY_BUFFER_SIZE)
     var transferred = 0L
