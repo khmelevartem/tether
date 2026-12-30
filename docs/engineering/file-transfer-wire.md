@@ -26,7 +26,9 @@ Cancelling at the receiver aborts the current write and keeps all committed file
 
 Each upload attempt and its status requests share a random signed 64-bit integer in `X-Tether-Upload`. A delayed reconnect request can only interrupt the matching write. Once a reconnect retires an attempt, the receiver rejects a delayed upload with that ID with `408 Request Timeout`.
 
-When the peer disappears, the upload breaks or a status check fails while progress stalls, the sender has 15 seconds to reconnect. The sender prefers the current address from discovery. While discovery is resolving, it can probe the last address used by this batch. The reconnect request names the expected peer in `X-Tether-Receiver`. The receiver verifies that fingerprint before changing any state. The sender requires the matching `X-Tether-Fingerprint` response header and a valid commit count before restoring a missing peer.
+Each side has its own 15-second reconnect window, starting when it detects the interruption. On iOS, backgrounding the receiver starts its window for an unfinished transfer if one is not already running. Time in the background counts toward the deadline.
+
+The sender detects interruption when the peer disappears, the upload breaks or a status check fails while progress stalls. The sender prefers the current address from discovery. While discovery is resolving, it can probe the last address used by this batch. The reconnect request names the expected peer in `X-Tether-Receiver`. The receiver verifies that fingerprint before changing any state. The sender requires the matching `X-Tether-Fingerprint` response header and a valid commit count before restoring a missing peer.
 
 `POST /transfer-status?reconnect=true` retires the matching attempt and returns the committed file count together with `X-Tether-Offset`, the number of bytes retained for the unfinished file. The old attempt can no longer write once the receiver reports this offset. The sender treats an absent offset as zero.
 

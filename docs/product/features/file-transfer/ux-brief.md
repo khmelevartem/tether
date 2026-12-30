@@ -165,12 +165,12 @@ Symmetric to Active outbound. Card swells.
 
 #### 5. Connection paused / reconnecting
 
-Triggered when the underlying connection drops without a graceful end (neither side tapped Cancel). Applies symmetrically to both outbound and inbound.
+Triggered when the connection drops unexpectedly, or when the [iOS receiver returns to the foreground](#flow-9--ios-foreground-suspension-during-inbound-transfer) within its reconnect window.
 
 - Peer name.
 - Animated searching indicator — semantically: we are searching for the peer again.
 - Copy: "Reconnecting to \<peer\>… (\<countdown\>s)".
-- Each disconnect starts a fresh 15-second countdown. If it expires, the card shows Error.
+- The countdown shows the time left in the device’s own [reconnect window](../../../engineering/file-transfer-wire.md#cancellation-and-reconnect). If it expires, the card shows Error.
 - The cards return to Active outbound and Active inbound when the transfer resumes from the first missing byte. Progress includes retained bytes and previously saved files.
 - If the [automatic retry limit](../../../engineering/file-transfer-wire.md#cancellation-and-reconnect) is reached, the sender’s card shows the connection loss error with [Retry] enabled while the peer is online.
 - No user action required or available in this state (no Cancel — user cannot cancel a reconnecting transfer; they can wait or the system will timeout to Error).
@@ -194,9 +194,9 @@ Use the destination recorded at save time, including any renamed file. Keep the 
 
 If opening fails, show the error below the action with the actual location. Announce it once and clear it on success or dismissal.
 
-**Completion notification.** Show it when the transfer ends with at least one saved file.
+**Completion notification.** Show it when the card enters Received with at least one saved file.
 
-- **Content.** Use “Tether” as the title and the receipt text as the body. On Android, use the filename as the title when exactly one file was saved.
+- **Content.** Use the receipt text as the body. On Android and iOS, use the filename as the title for a single saved file. Otherwise use “Tether”.
 - **Primary action.** A tap or primary click runs the original receipt’s card action. Show the same failure hint if needed.
 - **Desktop folder shortcut.** Right-click the tray or menu bar icon to open the file’s folder or the common folder for several files. “Show in Finder” in a macOS notification does the same when available.
 - **Permissions.** Keep the receipt on the card regardless of [notification permissions](../system/permissions/spec.md).
@@ -300,8 +300,8 @@ Brief inline state. Persistent — does not self-dismiss.
 
 **Per-platform deltas.**
 
-- Android: show the saved folder and known subfolders, starting at "Files → Downloads → Tether" for the default location. For other providers use the folder’s display name when available. Keep storage identifiers out of the hint.
-- iOS: "Files → On My iPhone → Tether" followed by any subfolders for documents, or "Check your Photos library." for media moved to Photos. After suspension, an unfinished transfer enters the reconnect window on foreground (Flow 9).
+- Android: [Cancel button] and [Dismiss × button] hit targets meet Android minimum touch-target size. Show the saved folder and known subfolders, starting at "Files → Downloads → Tether" for the default location. For other providers use the folder’s display name when available. Keep storage identifiers out of the hint.
+- iOS: "Files → On My iPhone → Tether" followed by any subfolders for documents, or "Check your Photos library." for media moved to Photos. See [returning after suspension](#flow-9--ios-foreground-suspension-during-inbound-transfer).
 - macOS: [i] info icon uses a popover (hover or click) instead of a tooltip. Show "Finder → \<saved folder\>" on open failure.
 - Desktop JVM: [i] info icon uses a hover tooltip. Show "File Explorer → \<saved folder\>" on Windows or "File manager → \<saved folder\>" on Linux.
 
@@ -668,19 +668,19 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
 ### Flow 8 — Connection lost mid-transfer
 
 1. Transfer is in progress. Wi-Fi drops or peer becomes unreachable.
-2. PeerCard shows "Reconnecting to \<peer\>… (\<countdown\>s)".
+2. Each device shows "Reconnecting to \<peer\>… (\<countdown\>s)" when it detects the connection loss.
 3. If the connection returns in time and the transfer can continue, the cards return to Active outbound and Active inbound automatically.
-4. If the countdown expires, the card shows Error. The sender also sees Error if the [automatic retry limit](#5-connection-paused--reconnecting) prevents another attempt.
+4. On expiry, the sender stops trying to reconnect and the receiver discards the incomplete file. The card on each device shows Error when its window expires. The sender also sees Error if the [automatic retry limit](#5-connection-paused--reconnecting) prevents another attempt.
 5. Only the sender can tap [Retry] once the peer is reachable. The sender’s card returns to Active outbound.
 6. User taps [Dismiss × button] (on PeerCard error): card returns to Idle.
 
 ### Flow 9 — iOS foreground suspension during inbound transfer
 
 1. Inbound transfer is in progress on receiver's iOS device. Receiver's PeerCard is in Active inbound.
-2. User locks screen or OS suspends Tether.
-3. On return to the foreground, each unfinished inbound card shows “Reconnecting to \<peer\>… (15s)”. A transfer that finished before suspension keeps its receipt.
+2. The user locks the screen or switches apps. Backgrounding starts the receiver’s reconnect window. A window that already started keeps its original deadline.
+3. On return to the foreground, a finished transfer keeps its receipt. An unfinished transfer shows the time remaining in its reconnect window or goes directly to Error if the window expired.
 4. If the sender resumes sending during the countdown, the card returns to Active inbound as in [Flow 8](#flow-8--connection-lost-mid-transfer).
-5. On timeout, Tether discards incomplete data and shows “Transfer from \<peer\> was interrupted. Ask \<peer\> to send again.” The only action is [Dismiss ×]. No completion notification fires.
+5. On timeout, Tether discards the incomplete file and keeps all saved files. If backgrounding started the window, the card shows “Transfer from \<peer\> was interrupted. Ask \<peer\> to send again.” The only action is [Dismiss ×]. If the connection dropped first, the card shows the error from [Flow 8](#flow-8--connection-lost-mid-transfer).
 
 ### Flow 10 — Drag-and-drop onto Tether window (macOS / Desktop)
 

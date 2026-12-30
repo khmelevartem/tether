@@ -23,25 +23,33 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
+import kotlin.time.TimeSource
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PeerTransferEngineTest {
     private val peer = PeerIdentity("test-peer")
 
-    private fun buildEngine(
+    private fun TestScope.buildEngine(
         pauseChannel: Channel<Unit>? = null,
         sendOneOverride: (suspend (FileSource, (Long, Long?) -> Unit) -> Unit)? = null,
         scope: kotlinx.coroutines.CoroutineScope,
+        timeSource: TimeSource = testScheduler.timeSource,
+        inboundUpdates: InboundUpdates = InboundUpdates(),
     ): PeerTransferEngine = PeerTransferEngine(
         peer = peer,
-        inboundUpdates = InboundUpdates(),
+        inboundUpdates = inboundUpdates,
         batchSenderFactory = fakeBatchSender(sendOneOverride = sendOneOverride, pauseChannel = pauseChannel),
         scope = scope,
         peerPreferencesStore = FakePeerPreferencesStore(),
+        timeSource = timeSource,
     )
 
-    private suspend fun TestScope.engineInActiveInbound(): PeerTransferEngine {
-        val engine = buildEngine(scope = backgroundScope)
+    private suspend fun TestScope.engineInActiveInbound(
+        timeSource: TimeSource = testScheduler.timeSource,
+    ): PeerTransferEngine {
+        val engine = buildEngine(scope = backgroundScope, timeSource = timeSource)
         runCurrent()
         engine.handleInbound(ReceiveEvent.Started(1))
         runCurrent()
@@ -447,6 +455,7 @@ class PeerTransferEngineTest {
             inboundUpdates = updates,
             scope = backgroundScope,
             peerPreferencesStore = FakePeerPreferencesStore(),
+            timeSource = testScheduler.timeSource,
         )
         backgroundScope.launch { updates.events.toList(observed) }
         runCurrent()
@@ -615,27 +624,25 @@ class PeerTransferEngineTest {
     }
 
     @Test
-    fun `suspension waits for foreground before timing out and aborts an unfinished write`() = runTest {
-        val engine = engineInActiveInbound()
+    fun `foreground after the deadline aborts an unfinished write immediately`() = runTest {
+        val time = TestTimeSource()
+        val engine = buildEngine(scope = backgroundScope, timeSource = time)
+        engine.handleInbound(ReceiveEvent.Started(2))
+        engine.handleInbound(ReceiveEvent.FileCompleted("saved", "/saved", 1))
         val upload = backgroundScope.async {
             engine.receiveUpload(ReceiveEvent.Progress("a", 3, 5)) { awaitCancellation() }
         }
         runCurrent()
         engine.receiverBackgrounded()
         engine.handleInbound(ReceiveEvent.ConnectionLost)
-        engine.handleInbound(ReceiveEvent.BatchCompleted(0))
-        advanceTimeBy(90_000)
+        engine.handleInbound(ReceiveEvent.BatchCompleted(1))
+        time += 90.seconds
         assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
         engine.receiverForegrounded()
-        assertEquals(15, assertIs<PeerTransferState.Reconnecting>(engine.state.value).remainingSeconds)
-        advanceTimeBy(5_500)
-        engine.handleInbound(ReceiveEvent.ConnectionLost)
-        engine.handleInbound(ReceiveEvent.BatchCompleted(0))
-        assertEquals(10, assertIs<PeerTransferState.Reconnecting>(engine.state.value).remainingSeconds)
-        advanceTimeBy(9_501)
         val state = assertIs<PeerTransferState.Error>(engine.state.value)
         assertEquals(TransferErrorReason.ReceiverSuspended, state.reason)
-        assertEquals(FailureReason.ReceiverSuspended, assertIs<PerFileStatus.Failed>(state.perFile.single()).reason)
+        assertEquals("/saved", assertIs<PerFileStatus.Done>(state.perFile.first()).savedPath)
+        assertEquals(FailureReason.ReceiverSuspended, assertIs<PerFileStatus.Failed>(state.perFile.last()).reason)
         val aborted = assertFailsWith<UploadAborted> { upload.await() }
         assertFalse(aborted.receiverCancelled)
         engine.handleInbound(ReceiveEvent.BatchCompleted(1))
@@ -649,14 +656,34 @@ class PeerTransferEngineTest {
         val engine = engineInActiveInbound()
         engine.handleInbound(ReceiveEvent.Progress("a", 3, 5))
         engine.receiverBackgrounded()
+        advanceTimeBy(7_500)
+        engine.receiverBackgrounded()
         engine.receiverForegrounded()
-        advanceTimeBy(14_000)
+        assertEquals(8, assertIs<PeerTransferState.Reconnecting>(engine.state.value).remainingSeconds)
+        advanceTimeBy(7_000)
         engine.handleInbound(ReceiveEvent.Progress("a", 1, 5))
         advanceTimeBy(2_000)
         assertEquals(1L, assertIs<PeerTransferState.ActiveInbound>(engine.state.value).receivedBytes)
         engine.handleInbound(ReceiveEvent.FileCompleted("a", "/a", 5))
         engine.handleInbound(ReceiveEvent.BatchCompleted(1))
         assertEquals(1, assertIs<PeerTransferState.Received>(engine.state.value).received)
+    }
+
+    @Test
+    fun `short foreground return times out at the original deadline`() = runTest {
+        val engine = engineInActiveInbound()
+        engine.receiverBackgrounded()
+        advanceTimeBy(7_500)
+        engine.receiverForegrounded()
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals(7, assertIs<PeerTransferState.Reconnecting>(engine.state.value).remainingSeconds)
+        engine.receiverForegrounded()
+        advanceTimeBy(7_001)
+        assertEquals(
+            TransferErrorReason.ReceiverSuspended,
+            assertIs<PeerTransferState.Error>(engine.state.value).reason,
+        )
     }
 
     @Test
@@ -676,12 +703,101 @@ class PeerTransferEngineTest {
 
     @Test
     fun `a disconnect before background retains its network error and original deadline`() = runTest {
-        val engine = engineInReconnecting()
-        advanceTimeBy(7_000L)
+        val time = TestTimeSource()
+        val engine = engineInActiveInbound(time)
+        engine.handleInbound(ReceiveEvent.ConnectionLost)
+        time += 7.seconds
         engine.receiverBackgrounded()
+        time += 8.seconds
         engine.receiverForegrounded()
-        advanceTimeBy(8_001L)
         assertEquals(TransferErrorReason.NetworkLost, assertIs<PeerTransferState.Error>(engine.state.value).reason)
+    }
+
+    @Test
+    fun `cancel cannot replace an expired reconnect outcome before the timer runs`() = runTest {
+        val time = TestTimeSource()
+        val engine = engineInActiveInbound(time)
+        engine.handleInbound(ReceiveEvent.ConnectionLost)
+        time += 15.seconds
+
+        assertFalse(engine.cancelInbound())
+        assertEquals(TransferErrorReason.NetworkLost, assertIs<PeerTransferState.Error>(engine.state.value).reason)
+    }
+
+    @Test
+    fun `expired reconnect rejects checkpoints and resumed writes before the timer runs`() = runTest {
+        val time = TestTimeSource()
+        for (resumeWithoutCheckpoint in listOf(false, true)) {
+            val engine = engineInActiveInbound(time)
+            val file = engine.interruptUpload()
+            assertEquals(TransferCheckpoint(0, 2), engine.checkpoint(true, 1))
+            time += 15.seconds
+            if (resumeWithoutCheckpoint) {
+                val aborted = assertFailsWith<UploadAborted> {
+                    engine.receiveUpload(ReceiveEvent.Progress("file", 2L, null), attemptId = 2L, resumeFrom = 1L) {
+                        error("Expired resume admitted")
+                    }
+                }
+                assertFalse(aborted.receiverCancelled)
+            } else {
+                assertNull(engine.checkpoint(true, 1))
+            }
+            assertEquals(1, file.aborts)
+        }
+    }
+
+    @Test
+    fun `a new batch settles the expired reconnect before replacing it`() = runTest {
+        val time = TestTimeSource()
+        val updates = InboundUpdates()
+        val observed = mutableListOf<InboundUpdate>()
+        backgroundScope.launch { updates.events.toList(observed) }
+        runCurrent()
+        val engine = buildEngine(scope = backgroundScope, timeSource = time, inboundUpdates = updates)
+        engine.handleInbound(ReceiveEvent.Started(1))
+        engine.handleInbound(ReceiveEvent.ConnectionLost)
+        time += 15.seconds
+        val next = ReceiveEvent.Started(2)
+        assertTrue(engine.handleInbound(next))
+        runCurrent()
+        assertEquals(listOf(ReceiveEvent.TimedOut, next), observed.takeLast(2).map { it.event })
+        assertEquals(2, assertIs<PeerTransferState.ActiveInbound>(engine.state.value).totalFiles)
+    }
+
+    @Test
+    fun `an existing upload cannot report progress or commit after the reconnect deadline`() = runTest {
+        for (committing in listOf(false, true)) {
+            val time = TestTimeSource()
+            val updates = InboundUpdates()
+            val observed = mutableListOf<InboundUpdate>()
+            val observer = backgroundScope.launch { updates.events.toList(observed) }
+            runCurrent()
+            val engine = buildEngine(scope = backgroundScope, timeSource = time, inboundUpdates = updates)
+            engine.handleInbound(ReceiveEvent.Started(2))
+            engine.handleInbound(ReceiveEvent.FileCompleted("saved", "/saved", 1))
+            val partial = PartialFile()
+            val progress = ReceiveEvent.Progress("pending", 0, 4)
+            assertFailsWith<UploadAborted> {
+                engine.receiveUpload(progress) { attempt ->
+                    attempt.attach(partial)
+                    engine.receiverBackgrounded()
+                    engine.receiverForegrounded()
+                    time += 15.seconds
+                    if (committing) {
+                        attempt.commit(ReceiveEvent.FileCompleted("pending", "/pending", 4)) { error("Expired commit") }
+                    } else {
+                        attempt.progress(progress.copy(receivedBytes = 2))
+                    }
+                }
+            }
+            runCurrent()
+            val state = assertIs<PeerTransferState.Error>(engine.state.value)
+            assertEquals(TransferErrorReason.ReceiverSuspended, state.reason)
+            assertEquals("/saved", assertIs<PerFileStatus.Done>(state.perFile.first()).savedPath)
+            assertEquals(1, partial.aborts)
+            assertEquals(InboundUpdate(peer, ReceiveEvent.ReceiverSuspended, state), observed.last())
+            observer.cancel()
+        }
     }
 
     @Test

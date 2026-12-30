@@ -129,7 +129,7 @@ The native macOS build runs sandboxed (App Store distribution).
 
 **Not required.**
 
-- File send — the system file open dialog and the share sheet return user-selected items without a prior prompt (the sandbox treats user-selected files as implicitly granted).
+- File send — the system file open dialog and the share menu return user-selected items without a prior prompt (the sandbox treats user-selected files as implicitly granted).
 - File save — Tether saves to the default folder without a runtime permission prompt.
 
 ## Desktop JVM

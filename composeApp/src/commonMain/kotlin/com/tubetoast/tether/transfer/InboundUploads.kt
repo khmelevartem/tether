@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 internal class InboundUploads(
     private val scope: CoroutineScope,
     private val lock: Mutex,
+    private val expireReconnect: suspend () -> Boolean,
     private val apply: suspend (ReceiveEvent) -> Unit,
 ) {
     private val retired = mutableSetOf<Long>()
@@ -92,9 +93,9 @@ internal class InboundUploads(
         val start: ReceiveEvent.Progress,
         val resumedFile: InboundFile?,
     ) {
-        private fun checkCurrent() {
+        private suspend fun checkCurrent() {
             owner.ensureActive()
-            if (current !== this) throw UploadAborted(receiverCancelled = false)
+            if (current !== this || expireReconnect()) throw UploadAborted(receiverCancelled = false)
         }
 
         suspend fun attach(destination: InboundFile) {
@@ -138,7 +139,7 @@ internal class InboundUploads(
 
         suspend fun failed(event: ReceiveEvent) = withContext(NonCancellable) {
             lock.withLock {
-                if (current !== this@Attempt || id in retired) return@withLock
+                if (current !== this@Attempt || id in retired || expireReconnect()) return@withLock
                 if (event != ReceiveEvent.ConnectionLost || id == null) release()?.abort()
                 apply(event)
             }

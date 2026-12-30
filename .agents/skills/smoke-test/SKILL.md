@@ -65,7 +65,7 @@ To re-run or debug part of the suite, run the `block-*.sh` scripts directly — 
 | 3.2, 3.3, 4.5 | CLI A + B | `0 → 2 → 3.1 → <target>` |
 | 4 (same-name) | CLI A + B | `0 → 2 → 3.1 → 4` |
 | 4.1, 4.2 | CLI A + B + C | `0 → 2 → 3.1 → 4 → <target>` |
-| 6.2 (iOS inbound transfers) | CLI A + iOS app | `0 → 2 → 6.1 → 6.2` |
+| 6.2 (iOS receive) | CLI A + iOS app | `0 → 2 → 6.1 → 6.2` |
 
 Two constraints when running by hand:
 
@@ -112,7 +112,9 @@ CLI A stays alive through the Android and iOS blocks (they need it for cross-dis
 
 ### Block 3: Desktop ↔ Desktop send (via CLI)
 
-Use the CLI `send` command. In scenarios 3.1 and 3.2, verify that B prints a `[receive]` start line naming A, one completion per file in order and a matching final count.
+**Important:** send must go via the CLI `send` command, not via `curl POST /upload`.
+
+In scenarios 3.1 and 3.2, verify that B prints a `[receive]` start line naming A, one completion per file in order and a matching final count.
 
 Scenario 3.1 starts CLI B (`SmokeMacB`) and waits for mutual mDNS discovery; 3.2 and 3.3 assume B is still alive. Each scenario is independently re-runnable (re-running 3.2 or 3.3 alone requires B to already be running).
 
@@ -174,9 +176,15 @@ Sends `name RenamedA` to A via stdin; B must see the new name via mDNS republish
 
 Run: `./block-5-android.sh`
 
-Skip when no ADB device is connected. With multiple devices, set `ANDROID_SERIAL`.
+SKIP if no adb device connected. With multiple devices, set `ANDROID_SERIAL`.
 
-Verify `/health`, discovery by CLI A, and a byte-identical copy of the file in the selected folder. Use CLI `send` over Wi-Fi on a phone. On a [NAT emulator](../../../docs/knowledge/android-emulator-networking.md), check `/health` and standalone `/upload` via `adb forward`. Verify delivery manually when the selected provider is outside ADB-visible storage.
+1. Install the debug APK on the selected device.
+2. Start activity, wait for the file server and NSD registration.
+3. Parse Android port and IP.
+4. `/health` sanity. On a [NAT emulator](../../../docs/knowledge/android-emulator-networking.md), use `adb forward`.
+5. Cross-discovery with timing (ms from the end of startup polling to peer appearing on Desktop A).
+6. Send Desktop → Android via CLI `send`. SKIP the CLI send on a NAT emulator or when the Android peer is not discovered. On a NAT emulator, check standalone `/upload` via `adb forward`. Verify the bytes in the selected folder. If ADB cannot access the provider, verify delivery manually.
+7. `force-stop`.
 
 ### Block 6.1: iOS simulator runtime
 
@@ -193,13 +201,22 @@ Run: `./block-6.1-ios.sh`
 
 iOS cleanup — in Block 8.
 
-### Block 6.2: iOS inbound transfers (peer card, Files and Photos)
+### Block 6.2: iOS receive (Files + move-to-Photos)
 
 Run: `./block-6.2-ios-receive.sh`
 
-The text file must be byte-identical in Documents. Inspect the screenshot printed by `CHECK` for a receipt naming CLI A and showing one file. Report the card separately. If a prompt obscures it, dismiss the prompt and rerun the block.
+Prerequisite chain: `0 → 2 → 6.1 → 6.2` (CLI A alive, iOS app launched and discovered).
 
-The block pre-grants Photos access. The JPEG and H.264 video must leave Documents and have a Photos-save log entry when available. Report whether the move was confirmed or inferred from file absence. The video check skips when `ffmpeg` is unavailable.
+1. Pre-grants `photos-add` via `xcrun simctl privacy … grant photos-add` so the OS Photos save is not prompt-blocked.
+2. Sends three files from CLI A to the iOS peer:
+   - A `.txt` (non-media) — reads the iOS peer name from `$SMOKE_DIR/ios-name.txt` (written by block-6.1), sends via FIFO.
+   - A `.jpg` (1×1 real JPEG generated via Python + sips) — UTType classifies it as `public.image`.
+   - A `.mp4` (1-second H.264 test clip generated via `ffmpeg`) — UTType classifies it as `public.movie`. SKIP if `ffmpeg` is absent.
+3. Assertions:
+   - **`.txt` PASS** — file is present at `<container>/Documents/<name>` (non-media files land directly in `Documents/`, not in a `Tether/` subdirectory) and byte-identical to source. Confirms iOS receive works for non-media files.
+   - **Received card** — inspect the screenshot at the path printed by `CHECK` for a receipt naming CLI A and showing one file. Report this check separately. If a prompt obscures the card, dismiss the prompt and rerun the block.
+   - **`.jpg` PASS** — file is **absent** from `<container>/Documents/` after a settle period (moved to Photos), and the iOS app log shows `Tether.PhotosSave … saved` for it. If `Tether.PhotosSave` does not surface via `simctl spawn log show` (KydraLog may not route to os_log on simulator), the block falls back to asserting absence alone and notes the log-line is inferred.
+   - **`.mp4` PASS / SKIP** — file is **absent** from `<container>/Documents/` (moved to Photos), same log/inferred fallback as `.jpg`. SKIP if `ffmpeg` was unavailable.
 
 ### Block 7: Graceful quit of instance A — and `lastExit` propagation
 
@@ -272,10 +289,10 @@ At the end of the run print a markdown report:
 | iOS | /health (real bundle) | ✓ PASS | port=55171, "Tether OK" |
 | iOS | /pair X.509 EC P-256 | ✓ PASS | 91 bytes via real Keychain |
 | iOS | Keychain persistence | ✓ PASS | publicKey identical across cold launches |
-| iOS inbound transfers | .txt lands in Files | ✓ PASS | byte-identical in Documents/ |
-| iOS inbound transfers | Received card | ✓ PASS | screenshot verified, one file from CLI A |
-| iOS inbound transfers | .jpg moved to Photos | ✓ PASS | absent from Documents/; Tether.PhotosSave log confirmed / inferred |
-| iOS inbound transfers | .mp4 moved to Photos | ✓ PASS | absent from Documents/; Tether.PhotosSave log confirmed / inferred |
+| iOS receive | .txt lands in Files | ✓ PASS | byte-identical in Documents/ |
+| iOS receive | Received card | ✓ PASS | screenshot verified, one file from CLI A |
+| iOS receive | .jpg moved to Photos | ✓ PASS | absent from Documents/; Tether.PhotosSave log confirmed / inferred |
+| iOS receive | .mp4 moved to Photos | ✓ PASS | absent from Documents/; Tether.PhotosSave log confirmed / inferred |
 | Cleanup | teardown self-check | ✓ PASS | no CLI processes or `$SMOKE_DIR` left after block-8 |
 
 ## Failures
@@ -285,9 +302,9 @@ At the end of the run print a markdown report:
 ## Manual verification required (not covered by smoke)
 
 - Physical iPhone — install via Xcode, verify cross-discovery with Desktop.
-- iOS inbound transfers — gallery: open Photos on the device and confirm the transferred image and video appear in Camera Roll. Smoke asserts absence from Files and the Photos-save log (where available), not gallery visibility.
-- iOS inbound transfers — real Photos prompt UX: smoke pre-grants `photos-add` via `simctl privacy`; the actual OS permission dialog shown to a real user is not exercised.
-- iOS inbound transfers — denied / unsupported codec: smoke only covers the happy path (grant + supported JPEG/H.264). Denied permission or unsupported codec leaves the file in Files; verify manually.
+- iOS receive — gallery: open Photos on the device and confirm the transferred image and video appear in Camera Roll. Smoke asserts absence from Files and the Photos-save log (where available), not gallery visibility.
+- iOS receive — real Photos prompt UX: smoke pre-grants `photos-add` via `simctl privacy`; the actual OS permission dialog shown to a real user is not exercised.
+- iOS receive — denied / unsupported codec: smoke only covers the happy path (grant + supported JPEG/H.264). Denied permission or unsupported codec leaves the file in Files; verify manually.
 - **Android-initiated send and physical device delivery** — exercise both directions on a phone when using the emulator.
 - Notification "Stop" button on Android — verify tap manually; smoke uses `am force-stop`.
 - Sleep/wake real device — `adb input keyevent` ≠ real power state.

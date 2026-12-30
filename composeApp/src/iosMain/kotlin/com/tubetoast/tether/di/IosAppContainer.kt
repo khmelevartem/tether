@@ -1,6 +1,5 @@
 package com.tubetoast.tether.di
 
-import com.tubetoast.tether.IosReceiptNotifications
 import com.tubetoast.tether.share.SharedPendingFilesReader
 import platform.Foundation.NSFileManager
 
@@ -19,9 +18,5 @@ open class IosAppContainer(
             stagingDir = "$container/staging",
             tmpDir = "$container/tmp",
         )
-    }
-
-    companion object {
-        fun createReceiptNotifications() = IosReceiptNotifications()
     }
 }

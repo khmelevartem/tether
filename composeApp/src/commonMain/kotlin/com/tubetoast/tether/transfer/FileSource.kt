@@ -3,7 +3,7 @@ package com.tubetoast.tether.transfer
 import io.ktor.utils.io.ByteReadChannel
 
 interface FileSource {
-    val name: String
+    val name: String get() = relativePath.substringAfterLast('/')
 
     /** POSIX-style relative path for folder sends; equals [name] for single-file sends. */
     val relativePath: String

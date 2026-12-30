@@ -27,8 +27,6 @@ internal class AndroidUriFileSource(
     private val contentResolver: ContentResolver,
     override val relativePath: String,
 ) : FileSource {
-    override val name: String = relativePath.substringAfterLast('/')
-
     override val sizeBytes: Long? by lazy { queryLong(OpenableColumns.SIZE) }
     private var openStream: InputStream? = null
     private var original: Version? = null

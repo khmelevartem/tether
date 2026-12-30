@@ -6,7 +6,7 @@ let sharedFilesAvailableNotification = "com.tubetoast.tether.sharedFilesAvailabl
 
 @main
 struct iOSApp: App {
-    private let notifications = IosAppContainer.companion.createReceiptNotifications()
+    private let notifications = IosReceiptNotifications()
 
     var body: some Scene {
         WindowGroup {
