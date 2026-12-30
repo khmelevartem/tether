@@ -50,7 +50,7 @@ All idle rows share the same height, internal padding, and typographic hierarchy
 - **Extended by [clipboard transfer](../clipboard-transfer/ux-brief.md#owned-extension-the-offline-paired-row-becomes-expandable-while-it-holds-clipboard-items):** while this row holds pending received clipboard items, it becomes expandable (gains the expand chevron and unread badge, role "button"), so the receiver can reach those items even after the sender goes offline. With no pending items the row keeps the hint-only, non-button behaviour above.
 
 **Case 4: Offline & unpaired**
-- Hide the idle row. Keep the [transfer card](../file-transfer/ux-brief.md#peercard) visible while reconnecting or displaying an error or receipt.
+- Hide the idle row. See the [transfer-card exception](spec.md#row-contract).
 
 **States (within the populated list).**
 

@@ -14,20 +14,23 @@ import com.tubetoast.tether.transfer.UploadInterruptedException
 import com.tubetoast.tether.transfer.toPeerIdentity
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteChannel
-import io.ktor.utils.io.readAvailable
+import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.io.readByteArray
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -36,6 +39,19 @@ import kotlin.test.assertTrue
 
 class PeerFileSenderTest {
     private val device = Device(name = "test-peer", host = "127.0.0.1", port = 9090, fingerprint = "fp-test")
+    private val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json")
+
+    private fun TestScope.mockHttp(handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData) =
+        HttpClient(MockEngine) {
+            install(ContentNegotiation) { json() }
+            install(HttpTimeout)
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler(handler)
+            }
+        }
+
+    private suspend fun OutgoingContent.ReadChannelContent.readUpload() = readFrom().readRemaining().readByteArray()
 
     private suspend fun TestScope.interruptedTransfer(
         received: Int,
@@ -47,48 +63,32 @@ class PeerFileSenderTest {
     ): Pair<BatchOutcome, List<HttpRequestData>> {
         val store = DiscoveredDevicesStore().also { it.upsert(device) }
         val requests = mutableListOf<HttpRequestData>()
-        val http = HttpClient(MockEngine) {
-            install(ContentNegotiation) { json() }
-            install(HttpTimeout)
-            engine {
-                dispatcher = StandardTestDispatcher(testScheduler)
-                addHandler { request ->
-                    requests += request
-                    (request.body as? OutgoingContent.ReadChannelContent)?.readFrom()?.let { channel ->
-                        val buffer = ByteArray(8)
-                        val bytes = mutableListOf<Byte>()
-                        while (!channel.isClosedForRead) {
-                            val n = channel.readAvailable(buffer)
-                            if (n > 0) bytes.addAll(buffer.take(n))
-                        }
-                        uploads.add(bytes)
-                    }
-                    if (request.url.parameters["name"] == "b" && requests.size == 3) {
-                        store.clear()
-                        error("socket closed")
-                    }
-                    val headers = headersOf(HttpHeaders.ContentType, "application/json")
-                    if (request.url.encodedPath == "/transfer-status") {
-                        val fingerprint = if (!sameAddress &&
-                            request.url.port == device.port
-                        ) {
-                            "another-peer"
-                        } else {
-                            device.fingerprint!!
-                        }
-                        respond(
-                            """{"received":$received}""",
-                            status,
-                            headersOf(
-                                HttpHeaders.ContentType to listOf("application/json"),
-                                FINGERPRINT_HEADER to listOf(fingerprint),
-                                OFFSET_HEADER to listOfNotNull(offset?.toString()),
-                            ),
-                        )
-                    } else {
-                        respond("""{"savedPath":"/s"}""", headers = headers)
-                    }
+        val http = mockHttp { request ->
+            requests += request
+            (request.body as? OutgoingContent.ReadChannelContent)?.let { uploads.add(it.readUpload().toList()) }
+            if (request.url.parameters["name"] == "b" && requests.size == 3) {
+                store.clear()
+                error("socket closed")
+            }
+            if (request.url.encodedPath == "/transfer-status") {
+                val fingerprint = if (!sameAddress &&
+                    request.url.port == device.port
+                ) {
+                    "another-peer"
+                } else {
+                    device.fingerprint!!
                 }
+                respond(
+                    """{"received":$received}""",
+                    status,
+                    headersOf(
+                        HttpHeaders.ContentType to listOf("application/json"),
+                        FINGERPRINT_HEADER to listOf(fingerprint),
+                        OFFSET_HEADER to listOfNotNull(offset?.toString()),
+                    ),
+                )
+            } else {
+                respond("""{"savedPath":"/s"}""", headers = jsonHeaders)
             }
         }
         val client = FileClient(http, senderFingerprint = "ab".repeat(32))
@@ -202,20 +202,10 @@ class PeerFileSenderTest {
         val store = DiscoveredDevicesStore().also { it.upsert(device) }
         val fingerprint = "ab".repeat(32)
         val requests = mutableListOf<HttpRequestData>()
-        val http = HttpClient(MockEngine) {
-            install(ContentNegotiation) { json() }
-            install(HttpTimeout)
-            engine {
-                dispatcher = StandardTestDispatcher(testScheduler)
-                addHandler { request ->
-                    requests += request
-                    (request.body as? OutgoingContent.ReadChannelContent)?.readFrom()?.let { channel ->
-                        val buffer = ByteArray(8)
-                        while (!channel.isClosedForRead) channel.readAvailable(buffer)
-                    }
-                    respond("""{"savedPath":"/s"}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
-                }
-            }
+        val http = mockHttp { request ->
+            requests += request
+            (request.body as? OutgoingContent.ReadChannelContent)?.readUpload()
+            respond("""{"savedPath":"/s"}""", headers = jsonHeaders)
         }
         val sender = PeerFileSender(device.toPeerIdentity(), FileClient(http, senderFingerprint = fingerprint), store)
         val batch = BatchSender(
@@ -243,15 +233,9 @@ class PeerFileSenderTest {
 
     private suspend fun TestScope.retryEnd(second: HttpStatusCode): BatchProgress.Completed {
         val requests = mutableListOf<HttpRequestData>()
-        val http = HttpClient(MockEngine) {
-            install(HttpTimeout)
-            engine {
-                dispatcher = StandardTestDispatcher(testScheduler)
-                addHandler { request ->
-                    requests += request
-                    respond("", if (requests.size == 1) HttpStatusCode.ServiceUnavailable else second)
-                }
-            }
+        val http = mockHttp { request ->
+            requests += request
+            respond("", if (requests.size == 1) HttpStatusCode.ServiceUnavailable else second)
         }
         val store = DiscoveredDevicesStore().also { it.upsert(device) }
         val sender =
@@ -293,23 +277,16 @@ class PeerFileSenderTest {
         assertEquals(BatchOutcome.Cancelled(1, emptyList()), retryEnd(HttpStatusCode.Conflict).outcome)
     }
 
-    private fun TestScope.clientWith(status: HttpStatusCode, body: String): FileClient =
+    private fun TestScope.clientWith(
+        status: HttpStatusCode,
+        body: String,
+        observeRequest: (HttpRequestData) -> Unit = {},
+    ): FileClient =
         FileClient(
-            client = HttpClient(MockEngine) {
-                install(ContentNegotiation) { json() }
-                engine {
-                    dispatcher = StandardTestDispatcher(testScheduler)
-                    addHandler { request ->
-                        val ch = (request.body as OutgoingContent.ReadChannelContent).readFrom()
-                        val buf = ByteArray(8 * 1024)
-                        while (!ch.isClosedForRead) ch.readAvailable(buf)
-                        respond(
-                            content = body,
-                            status = status,
-                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                        )
-                    }
-                }
+            client = mockHttp { request ->
+                observeRequest(request)
+                (request.body as OutgoingContent.ReadChannelContent).readUpload()
+                respond(body, status, jsonHeaders)
             },
         )
 
@@ -360,25 +337,8 @@ class PeerFileSenderTest {
     fun `send transmits relativePath as wire name so folder nesting is preserved`() = runTest {
         val store = DiscoveredDevicesStore().also { it.upsert(device) }
         var capturedName: String? = null
-        val client = FileClient(
-            client = HttpClient(MockEngine) {
-                install(ContentNegotiation) { json() }
-                engine {
-                    dispatcher = StandardTestDispatcher(testScheduler)
-                    addHandler { request ->
-                        capturedName = request.url.parameters["name"]
-                        val ch = (request.body as OutgoingContent.ReadChannelContent).readFrom()
-                        val buf = ByteArray(8 * 1024)
-                        while (!ch.isClosedForRead) ch.readAvailable(buf)
-                        respond(
-                            content = """{"savedPath":"/s"}""",
-                            status = HttpStatusCode.OK,
-                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                        )
-                    }
-                }
-            },
-        )
+        val client =
+            clientWith(HttpStatusCode.OK, """{"savedPath":"/s"}""") { capturedName = it.url.parameters["name"] }
         val source = FakeFileSource(name = "file.txt", sizeBytes = 4L, relativePath = "photos/trip/file.txt")
 
         PeerFileSender(device.toPeerIdentity(), client, store).send(source) { _, _ -> }
@@ -410,25 +370,7 @@ class PeerFileSenderTest {
             it.upsert(newDevice)
         }
         var capturedPort: Int? = null
-        val client = FileClient(
-            client = HttpClient(MockEngine) {
-                install(ContentNegotiation) { json() }
-                engine {
-                    dispatcher = StandardTestDispatcher(testScheduler)
-                    addHandler { request ->
-                        capturedPort = request.url.port
-                        val ch = (request.body as OutgoingContent.ReadChannelContent).readFrom()
-                        val buf = ByteArray(8 * 1024)
-                        while (!ch.isClosedForRead) ch.readAvailable(buf)
-                        respond(
-                            content = """{"savedPath":"/s"}""",
-                            status = HttpStatusCode.OK,
-                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                        )
-                    }
-                }
-            },
-        )
+        val client = clientWith(HttpStatusCode.OK, """{"savedPath":"/s"}""") { capturedPort = it.url.port }
         val source = FakeFileSource(name = "file.txt", sizeBytes = 4L)
 
         PeerFileSender(oldDevice.toPeerIdentity(), client, store).send(source) { _, _ -> }

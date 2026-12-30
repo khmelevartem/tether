@@ -1,6 +1,6 @@
 # File transfer wire contract
 
-How a sender hands a transfer of one or more files to a receiver over the Tether HTTP transport. The engine choice that carries this contract lives in [`adr-network-stack.md`](adr/adr-network-stack.md); this doc owns the *shape* of the request — endpoint, metadata placement, body framing, path-safety boundary.
+HTTP contract for transfer framing, streamed uploads and destination checks. See the [network stack ADR](adr/adr-network-stack.md) for engine selection.
 
 ## Goal
 
@@ -107,7 +107,7 @@ Responsibilities owned by the route handler, not the seam:
 ## Cross-cutting concerns
 
 - **Streaming, not buffering.** A sender that pipes a 50 GiB file streams it through. The route handler holds one fixed-size copy buffer and the storage layer holds whatever its sink requires. No multipart framing, no JSON header frame in the body — the wire is `?name=` plus raw octet-stream specifically so the streaming property is preserved across both Ktor CIO JVM and whatever engine ends up on Apple post-TLS ([`adr-network-stack.md`](adr/adr-network-stack.md)).
-- **Authority and trust.** The receiver assumes nothing about the sender: a paired peer is no more trusted with the filesystem than an unpaired one. Path safety is a property of the receiver, not of the pairing protocol. The HTTP server runs on a non-technical user's device, so its full attack surface — path traversal when receiving or serving files, DoS by disk and by connections, parse fuzzing, and proof-of-pairing on every request — is analysed in [`threat-model.md` §HTTP server](../security/threat-model.md#http-server-the-most-underestimated-surface).
+- **Authority and trust.** The receiver enforces path safety for every peer. See the [HTTP server threat model](../security/threat-model.md#http-server-the-most-underestimated-surface).
 - **Failure visibility.** `400` and `500` both carry a JSON body with a stable `error` key. The sender surfaces the message to the user verbatim only on `500`; `invalid_relative_path` is a programmer error and surfaces as a generic "couldn't send <file>" — a user dragging a folder shouldn't read about path traversal.
 - **Observability.** The route logs the sanitised relative path on success and the rejection reason on `400`; the raw pre-sanitisation string is not logged (avoids logging hostile input verbatim).
 

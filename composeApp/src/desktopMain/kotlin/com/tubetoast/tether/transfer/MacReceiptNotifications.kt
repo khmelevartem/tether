@@ -24,7 +24,7 @@ internal class MacReceiptNotifications {
         val openFolder: (() -> Unit)?,
     )
 
-    private val actions = mutableMapOf<String, Actions?>()
+    private val actions = mutableMapOf<String, Actions>()
 
     internal fun menuBarImage(png: ByteArray, side: Double): ID {
         val data = invoke("NSData", "dataWithBytes:length:", png, png.size.toLong())
@@ -38,9 +38,8 @@ internal class MacReceiptNotifications {
         val id = Foundation.toStringViaUTF8(invoke(source, "identifier")) ?: return
         EventQueue.invokeLater {
             val receipt = actions[id] ?: return@invokeLater
-            val action = (if (folder) receipt.openFolder else receipt.open) ?: return@invokeLater
-            actions[id] = null
-            action()
+            val action = if (folder) receipt.openFolder else receipt.open
+            action?.invoke()
         }
     }
 

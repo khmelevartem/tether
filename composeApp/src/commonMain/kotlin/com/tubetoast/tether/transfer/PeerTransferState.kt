@@ -18,9 +18,8 @@ sealed interface PeerTransferState {
                     PerFileStatus.Failed(entry.name, entry.size, FailureReason.TransferCancelled)
                 }
             }
-            val sent = rows.count { it is PerFileStatus.Done }
-            val remaining = rows.filter { it !is PerFileStatus.Done }.map { it.name }
-            return Cancelled(sent = sent, remaining = remaining, perFile = rows)
+            val remaining = rows.mapNotNull { if (it is PerFileStatus.Done) null else it.name }
+            return Cancelled(sent = rows.size - remaining.size, remaining = remaining, perFile = rows)
         }
 
         /** Outbound transfer reserved by the engine; per-byte progress is not yet available. */

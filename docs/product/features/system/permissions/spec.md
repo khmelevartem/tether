@@ -122,14 +122,14 @@ The native macOS build runs sandboxed (App Store distribution).
 
 - **`NSLocalNetworkUsageDescription`** + **`NSBonjourServices`** in Info.plist — same strings as iOS.
 - **Local Network runtime prompt** — enforced starting **macOS 15 Sequoia**. On macOS 14 Sonoma and earlier the prompt is not shown, and Tether skips its rationale screen too (per invariant #2). On Sequoia and later, the rationale screen is shown at device-list entry, immediately before the OS prompt. On denial, Tether shows the "Open Settings" empty state; the button opens the app's permission row in System Settings → Privacy & Security → Local Network.
-- **System notification authorisation** (runtime). Same flow as iOS — rationale screen first, receipt on the sender’s card on denial.
+- **System notification authorisation** (runtime). Follow the [iOS notification flow](#ios).
 - **Application Firewall** (runtime, system-owned). The first time Tether starts its file server, the OS shows "Allow incoming network connections from Tether?" — system-owned, no Tether interposing. On denial, outgoing transfers still work; incoming fails until the user allows Tether in System Settings → Network → Firewall. Tether shows a help screen naming "macOS Firewall" and the setting path.
 - **`com.apple.security.network.client`** + **`com.apple.security.network.server`** entitlements. App Sandbox is enabled. Both are required for the file-server endpoint and outbound peer connections.
 - **`com.apple.security.files.downloads.read-write`** entitlement for the default save folder under Downloads. Users can select a different folder in Settings.
 
 **Not required.**
 
-- File send — Tether accepts files chosen in the system file picker or shared from another app without requesting additional access.
+- File send — the system file open dialog and the share sheet return user-selected items without a prior prompt (the sandbox treats user-selected files as implicitly granted).
 - File save — Tether saves to the default folder without a runtime permission prompt.
 
 ## Desktop JVM
@@ -140,7 +140,7 @@ The same Tether JVM binary ships on Windows, Linux, and macOS. The macOS host is
 
 - **macOS-host packaging.** `NSLocalNetworkUsageDescription` and `NSBonjourServices` embedded in the macOS bundle's Info.plist by the JVM packaging step (same strings as the native macOS build). Without them, mDNS browse on Sequoia+ is silently blocked.
 - **macOS-host Local Network runtime prompt** (Sequoia 15+). Same OS prompt as the native macOS build — the OS does not distinguish JVM from native processes. Tether shows its rationale screen at device-list entry on Sequoia+ only; on Sonoma and earlier, no rationale (no OS prompt to precede). On denial, the Desktop empty state shows a help link describing the path in System Settings (no first-class deep-link affordance for JVM apps).
-- **macOS-host system notification authorisation** (runtime). Same as native macOS — rationale screen first, receipt on the sender’s card on denial.
+- **macOS-host system notification authorisation** (runtime). Follow the [native macOS notification flow](#macos-native-compose-target).
 - **macOS-host Application Firewall dialog** (runtime, system-owned). Same dialog and flow as native macOS.
 - **macOS-host Downloads access.** Show the rationale before requesting access when the save folder is under Downloads. If access is denied, stop the inbound transfer and direct the user to Privacy & Security → Files and Folders. Check access again on the next foreground.
 - **Windows inbound firewall.** Behaviour depends on account privilege:
