@@ -54,7 +54,7 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 
 | Trigger | User-visible message | Retry available |
 |---|---|---|
-| Wi-Fi drops or the peer disappears mid-transfer | Both devices show a [reconnect countdown](ux-brief.md#flow-8--connection-lost-mid-transfer). | Automatic |
+| Wi-Fi drops or the peer disappears mid-transfer | Each device shows its own [reconnect countdown](ux-brief.md#flow-8--connection-lost-mid-transfer). | Automatic |
 | The countdown expires or automatic retries run out | "Connection lost. Try again when you're back on Wi-Fi." | Sender only, once the peer is reachable |
 | The sender cannot reach the peer to start a transfer | "<peer> is no longer reachable. Try again." | Sender only, once the peer is reachable |
 | Single file unreadable on sender (I/O error, permission revoked) | "Couldn't read <filename>." | Yes — user can re-pick |
@@ -90,7 +90,7 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 - **Send UI entry points:** the system Photos picker and the system Files picker, both available — user chooses which source per send. Folder picking is through the system Files picker. OS share sheet — mandatory equivalent entry point.
 - **Share-sheet send is a handoff, not a synchronous selection.** An iOS share extension is a separate process and cannot drop files into a running Tether in one step, so sharing into Tether does not land the user directly at the device list. The extension stages the shared files and surfaces a way back into Tether (opening it, or a tap-through notification); Tether ingests them on next foreground and presents them as a pending selection, from which the user continues to the device list. The "files already selected at the device list" flow above is the post-handoff end state. A selection consumed but not yet sent does not survive a cold relaunch — the originals stay in the source app, so the user re-shares.
 - **Foreground-active only.** iOS does not permit listening sockets, custom servers, or arbitrary local-network browsing in the background. Both sending and receiving require Tether to be in the foreground; screen lock interrupts an active transfer. This is an architectural limit of iOS, not a Tether bug. See [ios-background-networking.md](../../../knowledge/ios-background-networking.md) for the full constraint analysis and the asymmetric Post-MVP sender-only path.
-- **Receiver after suspension / screen lock.** Bring Tether back to the foreground to [reconnect an unfinished transfer](ux-brief.md#flow-9--ios-foreground-suspension-during-inbound-transfer).
+- **Receiver after suspension / screen lock.** Bring Tether back to the foreground before the [reconnect window](ux-brief.md#flow-9--ios-foreground-suspension-during-inbound-transfer) expires to continue the transfer.
 - **Save location:** the app's `Tether/` folder, exposed as `On My iPhone → Tether/` in the system Files app.
 - **Open received files.** Open documents from Files and direct the user to Photos for media successfully moved there. A notification activates Tether to perform the same action.
 

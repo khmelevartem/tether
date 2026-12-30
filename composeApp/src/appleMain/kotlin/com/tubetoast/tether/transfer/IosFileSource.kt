@@ -66,7 +66,6 @@ internal class IosFileSource(
     private val securityScoped: Boolean,
     private val onClose: (() -> Unit)? = null,
 ) : FileSource {
-    override val name: String = relativePath.substringAfterLast('/')
     private var accessStarted = false
     private var readerJob: Job? = null
     private var original: Version? = null
@@ -197,8 +196,6 @@ internal class LazyPhotoFileSource(
     private val typeId: String,
     override val relativePath: String,
 ) : FileSource {
-    override val name: String = relativePath.substringAfterLast('/')
-
     override val materializesLazily: Boolean = true
 
     @Volatile

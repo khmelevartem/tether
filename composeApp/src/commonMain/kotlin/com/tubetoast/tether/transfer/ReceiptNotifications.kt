@@ -21,7 +21,9 @@ data class ReceiptNotification(
     val target: OpenTarget,
     val files: List<PerFileStatus.Done>,
     val isUpdate: Boolean = false,
-)
+) {
+    internal val singleFilename: String? get() = files.singleOrNull()?.name?.substringAfterLast('/')
+}
 
 data class ReceiptPrompt(
     val notification: ReceiptNotification,

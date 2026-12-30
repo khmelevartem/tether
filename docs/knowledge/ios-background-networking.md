@@ -81,7 +81,7 @@ The closest open-source architectural analog — LocalSend, a Flutter-based cros
 
 ## Testing caveat: simulator ≠ device
 
-The Simulator stops receiving the moment the app leaves the foreground. A device keeps receiving for the ~30 s background-execution grace window after backgrounding/lock, so a small file sent within that window still arrives — that is the grace window, not background receive. To confirm the foreground-only constraint on a device, send **>30 s after locking**: the file does not arrive until the app is foregrounded again.
+Earlier tests observed immediate loss of reception in Simulator and about 30 s of continued execution on a physical device after backgrounding or screen lock. Tether applies its own [reconnect deadline](../engineering/file-transfer-wire.md#cancellation-and-reconnect) to tracked inbound transfers, even while iOS still runs the app.
 
 ## References
 

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -19,8 +20,12 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.math.ceil
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * Per-peer transfer state holder for the peer's session. Owns the live `PeerTransferState`
@@ -33,6 +38,7 @@ class PeerTransferEngine(
     private val reconnectionTimeout: Duration = ReconnectionTimeout.DEFAULT,
     private val scope: CoroutineScope,
     private val peerPreferencesStore: PeerPreferencesStore,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
 ) {
     private val _state = MutableStateFlow<PeerTransferState>(PeerTransferState.Idle)
     val state: StateFlow<PeerTransferState> = _state.asStateFlow()
@@ -46,12 +52,25 @@ class PeerTransferEngine(
 
     private val inboundLock = Mutex()
     private var inboundTimer: Job? = null
-    private val uploads = InboundUploads(scope, inboundLock) { applyInbound(it) }
+    private val uploads = InboundUploads(scope, inboundLock, ::expireInboundReconnect) { applyInbound(it) }
 
-    private enum class InboundLifecycle { Normal, AwaitingForeground, ReceiverCancelled }
+    private sealed interface InboundLifecycle {
+        data object Normal : InboundLifecycle
 
-    private var inboundLifecycle = InboundLifecycle.Normal
+        data object ReceiverCancelled : InboundLifecycle
+
+        data class Reconnect(
+            val deadline: TimeMark,
+            val onTimeout: ReceiveEvent,
+            val awaitingForeground: Boolean = false,
+        ) : InboundLifecycle {
+            val remaining: Duration get() = -deadline.elapsedNow()
+        }
+    }
+
+    private var inboundLifecycle: InboundLifecycle = InboundLifecycle.Normal
     private val receiverCancelled get() = inboundLifecycle == InboundLifecycle.ReceiverCancelled
+    private val inboundReconnect get() = inboundLifecycle as? InboundLifecycle.Reconnect
 
     fun startOutbound(sources: List<FileSource>): Boolean {
         val current = _state.value
@@ -75,7 +94,7 @@ class PeerTransferEngine(
     internal val isReceiving: Boolean get() = _state.value.inboundSnapshot() != null
 
     internal suspend fun cancelInbound(): Boolean = inboundLock.withLock {
-        applyInbound(ReceiveEvent.ReceiverCancelled)
+        !expireInboundReconnect() && applyInbound(ReceiveEvent.ReceiverCancelled)
     }
 
     fun onCancel() {
@@ -212,21 +231,31 @@ class PeerTransferEngine(
         }
     }
 
-    internal suspend fun receiverBackgrounded() = inboundLock.withLock {
-        if (_state.value is PeerTransferState.ActiveInbound) {
-            inboundLifecycle = InboundLifecycle.AwaitingForeground
-            inboundTimer?.cancel()
-            inboundTimer = null
+    internal suspend fun receiverBackgrounded() {
+        val deadline = timeSource.markNow() + reconnectionTimeout
+        inboundLock.withLock {
+            if (_state.value is PeerTransferState.ActiveInbound && inboundReconnect == null) {
+                inboundLifecycle =
+                    InboundLifecycle.Reconnect(deadline, ReceiveEvent.ReceiverSuspended, awaitingForeground = true)
+                inboundTimer?.cancel()
+                inboundTimer = null
+            }
         }
     }
 
     internal suspend fun receiverForegrounded() = inboundLock.withLock {
-        if (inboundLifecycle != InboundLifecycle.AwaitingForeground) return@withLock
-        inboundLifecycle = InboundLifecycle.Normal
-        applyInbound(ReceiveEvent.ConnectionLost, afterSuspension = true)
+        val reconnect = inboundReconnect ?: return@withLock
+        if (expireInboundReconnect()) return@withLock
+        if (reconnect.awaitingForeground) {
+            inboundLifecycle = reconnect.copy(awaitingForeground = false)
+            applyInbound(ReceiveEvent.ConnectionLost)
+        } else {
+            showInboundCountdown(reconnect.remaining.countdownSeconds())
+        }
     }
 
     internal suspend fun handleInbound(event: ReceiveEvent) = inboundLock.withLock {
+        if (expireInboundReconnect() && event !is ReceiveEvent.Started) return@withLock true
         val active = _state.value.inboundSnapshot()
         val applied = if (event is ReceiveEvent.BatchCompleted &&
             !event.senderCancelled &&
@@ -246,6 +275,7 @@ class PeerTransferEngine(
     internal suspend fun checkpoint(reconnect: Boolean = false, attemptId: Long? = null) = inboundLock
         .withLock {
             if (receiverCancelled) throw ReceiverCancelledException()
+            if (expireInboundReconnect()) return@withLock null
             val state = _state.value
             val active = state.inboundSnapshot() ?: return@withLock null
             if (!reconnect && state is PeerTransferState.Reconnecting) return@withLock null
@@ -260,6 +290,7 @@ class PeerTransferEngine(
         write: suspend (InboundUploads.Attempt) -> T,
     ): T = coroutineScope {
         val attempt = inboundLock.withLock {
+            expireInboundReconnect()
             val active = _state.value.inboundSnapshot() ?: throw UploadAborted(receiverCancelled)
             uploads.beginAttempt(start, attemptId, resumeFrom, coroutineContext.job, active.saveLocation)
         }
@@ -287,12 +318,22 @@ class PeerTransferEngine(
         inboundUpdates.publish(InboundUpdate(peer, ReceiveEvent.MovedToPhotos(file), state))
     }
 
-    private suspend fun applyInbound(event: ReceiveEvent, afterSuspension: Boolean = false): Boolean {
+    private suspend fun expireInboundReconnect(): Boolean {
+        val reconnect = inboundReconnect ?: return false
+        if (reconnect.remaining > Duration.ZERO) return false
+        return withContext(NonCancellable) { applyInbound(reconnect.onTimeout) }
+    }
+
+    private suspend fun applyInbound(event: ReceiveEvent): Boolean {
         val current = _state.value
-        if (event == ReceiveEvent.ConnectionLost &&
-            (inboundLifecycle == InboundLifecycle.AwaitingForeground || current is PeerTransferState.Reconnecting)
-        ) {
-            return false
+        val reconnect = if (event == ReceiveEvent.ConnectionLost) {
+            if (inboundReconnect?.awaitingForeground == true || current is PeerTransferState.Reconnecting) return false
+            inboundReconnect ?: InboundLifecycle.Reconnect(
+                deadline = timeSource.markNow() + reconnectionTimeout,
+                onTimeout = ReceiveEvent.TimedOut,
+            )
+        } else {
+            inboundReconnect
         }
         val active = current.inboundSnapshot()
         val next = when {
@@ -309,23 +350,25 @@ class PeerTransferEngine(
                 perFile = emptyList(),
             )
             active == null -> return false
-            else -> active.receive(event, reconnectionTimeout)
+            else -> active.receive(event, reconnect?.remaining?.countdownSeconds() ?: 0)
         }
         if (!_state.compareAndSet(current, next)) return false
-        when {
+        inboundLifecycle = when {
             event is ReceiveEvent.Started -> {
                 originalSources.update { emptyList() }
-                inboundLifecycle = InboundLifecycle.Normal
+                InboundLifecycle.Normal
             }
-            event == ReceiveEvent.ReceiverCancelled -> inboundLifecycle = InboundLifecycle.ReceiverCancelled
-            next !is PeerTransferState.ActiveInbound -> inboundLifecycle = InboundLifecycle.Normal
+            event == ReceiveEvent.ReceiverCancelled -> InboundLifecycle.ReceiverCancelled
+            next is PeerTransferState.Reconnecting -> checkNotNull(reconnect)
+            next is PeerTransferState.ActiveInbound && reconnect?.awaitingForeground == true -> reconnect
+            else -> InboundLifecycle.Normal
         }
         if (event is ReceiveEvent.Started || next.inboundSnapshot() == null) {
             uploads.reset(receiverCancelled)
         }
         if (inboundTimer != currentCoroutineContext().job) inboundTimer?.cancel()
         inboundTimer = when {
-            inboundLifecycle == InboundLifecycle.AwaitingForeground -> null
+            inboundReconnect?.awaitingForeground == true -> null
             next is PeerTransferState.ActiveInbound -> scope.launch {
                 // A sender may disappear between uploads, without closing an active socket.
                 delay(60.seconds)
@@ -337,32 +380,31 @@ class PeerTransferEngine(
                     }
                 }
             }
-            next is PeerTransferState.Reconnecting -> scope.launch {
-                for (remaining in next.remainingSeconds - 1 downTo 0) {
-                    delay(1.seconds)
-                    inboundLock.withLock {
-                        if (inboundTimer != coroutineContext.job) return@launch
-                        if (remaining == 0) {
-                            applyInbound(if (afterSuspension) ReceiveEvent.ReceiverSuspended else ReceiveEvent.TimedOut)
-                        } else {
-                            _state.update { state ->
-                                if (state is PeerTransferState.Reconnecting) {
-                                    state.copy(
-                                        remainingSeconds = remaining,
-                                    )
-                                } else {
-                                    state
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            next is PeerTransferState.Reconnecting -> startInboundCountdown(checkNotNull(reconnect))
             else -> null
         }
         if (event !is ReceiveEvent.Progress) inboundUpdates.publish(InboundUpdate(peer, event, next))
         return true
     }
+
+    private fun startInboundCountdown(reconnect: InboundLifecycle.Reconnect) = scope.launch {
+        while (true) {
+            val untilNextTick = inboundLock.withLock {
+                if (inboundTimer != coroutineContext.job || expireInboundReconnect()) return@launch
+                val remaining = reconnect.remaining
+                val seconds = remaining.countdownSeconds()
+                showInboundCountdown(seconds)
+                remaining - (seconds - 1).seconds
+            }
+            delay(untilNextTick)
+        }
+    }
+
+    private fun showInboundCountdown(seconds: Int) = _state.update { current ->
+        if (current is PeerTransferState.Reconnecting) current.copy(remainingSeconds = seconds) else current
+    }
+
+    private fun Duration.countdownSeconds() = ceil(this / 1.seconds).toInt().coerceAtLeast(1)
 
     private fun PeerTransferState.inboundSnapshot(): PeerTransferState.ActiveInbound? = when (this) {
         is PeerTransferState.ActiveInbound -> this

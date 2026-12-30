@@ -1,7 +1,5 @@
 package com.tubetoast.tether.transfer
 
-import kotlin.time.Duration
-
 sealed interface PeerTransferState {
     data object Idle : PeerTransferState
 
@@ -62,7 +60,7 @@ sealed interface PeerTransferState {
         val perFile: List<PerFileStatus>,
         val saveLocation: String? = null,
     ) : PeerTransferState {
-        internal fun receive(event: ReceiveEvent, reconnectionTimeout: Duration): PeerTransferState {
+        internal fun receive(event: ReceiveEvent, reconnectSeconds: Int): PeerTransferState {
             val pending = perFile.lastOrNull() as? PerFileStatus.InProgress
             val finished = if (pending == null) perFile else perFile.dropLast(1)
             val completedBytes = receivedBytes - (pending?.bytesDone ?: 0L)
@@ -115,7 +113,7 @@ sealed interface PeerTransferState {
                 )
                 ReceiveEvent.ConnectionLost -> Reconnecting(
                     direction = Direction.Inbound,
-                    remainingSeconds = reconnectionTimeout.inWholeSeconds.toInt().coerceAtLeast(1),
+                    remainingSeconds = reconnectSeconds,
                     snapshotBeforeDrop = this,
                 )
                 ReceiveEvent.ReceiverSuspended, ReceiveEvent.TimedOut -> {

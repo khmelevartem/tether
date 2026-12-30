@@ -25,7 +25,7 @@ import kotlin.coroutines.suspendCoroutine
 
 private val log = KydraLog.withTag(default = "IosReceiptNotifications")
 
-class IosReceiptNotifications internal constructor() {
+class IosReceiptNotifications {
     private val center = UNUserNotificationCenter.currentNotificationCenter()
     internal val taps = Channel<ReceiptNotification>(Channel.UNLIMITED)
 
@@ -98,7 +98,7 @@ class IosReceiptNotifications internal constructor() {
 internal fun ReceiptNotification.request(): UNNotificationRequest {
     val receipt = if (target == OpenTarget.Details) this else copy(files = emptyList())
     val content = UNMutableNotificationContent().apply {
-        setTitle("Tether")
+        setTitle(singleFilename ?: "Tether")
         setBody(receipt.body)
         setUserInfo(mapOf<Any?, Any?>("receipt" to Json.encodeToString(receipt)))
         if (receipt.isUpdate) setInterruptionLevel(UNNotificationInterruptionLevelPassive)
