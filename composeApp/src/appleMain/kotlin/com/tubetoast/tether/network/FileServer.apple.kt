@@ -11,7 +11,14 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.error
 import ru.pocketbyte.kydra.log.info
@@ -31,15 +38,25 @@ actual class FileServer internal constructor(
     private val registry: PeerTransferEngineRegistry?,
 ) {
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
+    private var serverScope: CoroutineScope? = null
 
     private var _port: Int = -1
     actual val port: Int get() = _port
 
-    actual fun start(): Int {
+    actual fun start(): Int = runBlocking { startSuspending() }
+
+    internal suspend fun startSuspending(onFailure: (Throwable) -> Unit = {}): Int {
         check(server == null) { "FileServer is already running" }
         uploadStorage.ensureRoot()
-        val srv = try {
-            embeddedServer(CIO, port = configuredPort) {
+        val scope = CoroutineScope(
+            SupervisorJob() + CoroutineExceptionHandler { _, failure ->
+                log.error { failure withMessage "CIO server failed" }
+                onFailure(failure)
+            },
+        )
+        serverScope = scope
+        try {
+            val srv = scope.embeddedServer(CIO, port = configuredPort) {
                 installFileServerRoutes(
                     uploadStorage,
                     trustedDeviceStore,
@@ -50,22 +67,38 @@ actual class FileServer internal constructor(
                     registry,
                     destinations = null,
                 )
-            }.start(wait = false)
+            }
+            server = srv
+            srv.startSuspend()
+            val resolvedPort = srv.engine
+                .resolvedConnectors()
+                .first()
+                .port
+            _port = resolvedPort
+            log.info { "started on port $resolvedPort" }
+            return resolvedPort
         } catch (e: Exception) {
-            log.error { e withMessage "FileServer start failed on port $configuredPort" }
+            if (e !is CancellationException) {
+                log.error { e withMessage "FileServer start failed on port $configuredPort" }
+            }
+            withContext(NonCancellable) { stopSuspending() }
             throw e
         }
-        server = srv
-        val resolvedPort = runBlocking { srv.engine.resolvedConnectors() }.first().port
-        _port = resolvedPort
-        log.info { "started on port $resolvedPort" }
-        return resolvedPort
     }
 
-    actual fun stop() {
-        server?.stop(gracePeriodMillis = 500, timeoutMillis = 1_000)
-        server = null
-        _port = -1
-        log.info { "stopped" }
+    actual fun stop() = runBlocking { stopSuspending() }
+
+    internal suspend fun stopSuspending() {
+        try {
+            server?.let {
+                it.stopSuspend(gracePeriodMillis = 500, timeoutMillis = 1_000)
+                log.info { "stopped" }
+            }
+        } finally {
+            serverScope?.cancel()
+            serverScope = null
+            server = null
+            _port = -1
+        }
     }
 }

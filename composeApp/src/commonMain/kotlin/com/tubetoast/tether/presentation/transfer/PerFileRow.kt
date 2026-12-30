@@ -19,9 +19,11 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
@@ -104,13 +106,25 @@ fun PerFileRow(
             Column(modifier = Modifier.weight(1f)) {
                 EllipsizedText(text = status.name)
                 when (status) {
-                    is PerFileStatus.InProgress -> ProgressBar(
-                        progress = status.bytesDone.fractionOf(status.size) ?: 0f,
-                        height = ProgressBarHeight,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = spacing.xs),
-                    )
+                    is PerFileStatus.InProgress -> if (isSenderSide && status.waitingForReceiver) {
+                        LabelText(text = WAITING_FOR_RECEIVER, color = colors.textMuted)
+                    } else {
+                        val fraction = status.bytesDone.fractionOf(status.size)
+                        ProgressBar(
+                            progress = fraction ?: 0f,
+                            height = ProgressBarHeight,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = spacing.xs)
+                                .semantics {
+                                    progressBarRangeInfo = if (fraction == null) {
+                                        ProgressBarRangeInfo.Indeterminate
+                                    } else {
+                                        ProgressBarRangeInfo(fraction, 0f..1f)
+                                    }
+                                },
+                        )
+                    }
                     is PerFileStatus.Failed -> LabelText(
                         text = if (isSenderSide && !isOnline) "$peerName is offline." else failedRowHelperText(status),
                         color = colors.error,
@@ -251,6 +265,18 @@ private fun PreviewInProgress(@PreviewParameter(Themes::class) dark: Boolean) =
     PreviewSurface(darkTheme = dark) {
         PerFileRow(
             status = TransferPreviewFixtures.perFileInProgress,
+            isSenderSide = true,
+            onCancelFile = {},
+            onRetryFile = {},
+        )
+    }
+
+@Preview(name = "PerFileRow — waiting for receiver")
+@Composable
+private fun PreviewWaitingForReceiver(@PreviewParameter(Themes::class) dark: Boolean) =
+    PreviewSurface(darkTheme = dark) {
+        PerFileRow(
+            status = TransferPreviewFixtures.perFileWaitingForReceiver,
             isSenderSide = true,
             onCancelFile = {},
             onRetryFile = {},

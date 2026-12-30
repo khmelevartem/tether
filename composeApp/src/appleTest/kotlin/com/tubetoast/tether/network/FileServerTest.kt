@@ -26,6 +26,7 @@ import io.ktor.utils.io.writeFully
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -67,10 +68,10 @@ class FileServerTest {
 
     private fun makeClient(): HttpClient = HttpClient(CIO) { install(ContentNegotiation) { json() } }
 
-    private fun newTestServer(downloadsDir: String): FileServer {
+    private fun newTestServer(downloadsDir: String, port: Int = 0): FileServer {
         val temp = TempDataStore().also { cleanupTempStores += it }
         return FileServer(
-            configuredPort = 0,
+            configuredPort = port,
             registry = null,
             uploadStorage = FileUploadStorage(
                 root = downloadsDir,
@@ -99,19 +100,46 @@ class FileServerTest {
     }
 
     @Test
-    fun start_returns_valid_port() {
+    fun server_rebinds_after_stop() = runBlocking {
         val server = newTestServer(newTempDir())
-        val port = server.start()
+        val client = makeClient()
         try {
+            val port = server.startSuspending()
             assertTrue(port in 1024..65535, "Expected ephemeral port, got $port")
+            server.stopSuspending()
+            assertEquals(-1, server.port)
+
+            val restartedPort = server.startSuspending()
+            assertEquals(restartedPort, server.port)
+            assertEquals(HttpStatusCode.OK, client.get("http://localhost:$restartedPort/health").status)
         } finally {
-            server.stop()
+            client.close()
+            server.stopSuspending()
         }
     }
 
     @Test
     fun stop_on_unstarted_does_not_throw() {
         newTestServer(newTempDir()).stop()
+    }
+
+    @Test
+    fun native_bind_failure_is_reported_to_server_owner() = runBlocking {
+        val listener = newTestServer(newTempDir())
+        val fault = CompletableDeferred<Throwable>()
+        try {
+            val port = listener.startSuspending()
+            val competingListener = newTestServer(newTempDir(), port)
+            try {
+                assertFailsWith<Exception> { competingListener.startSuspending { fault.complete(it) } }
+                withTimeout(3.seconds) { fault.await() }
+                assertEquals(-1, competingListener.port)
+            } finally {
+                competingListener.stopSuspending()
+            }
+        } finally {
+            listener.stopSuspending()
+        }
     }
 
     @Test

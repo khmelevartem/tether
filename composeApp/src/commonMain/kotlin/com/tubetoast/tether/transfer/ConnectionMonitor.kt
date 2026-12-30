@@ -7,6 +7,7 @@ data object ConnectionDrop
 data class TransferCheckpoint(
     val received: Int,
     val offset: Long = 0L,
+    val activeBytes: Long? = null,
 )
 
 interface ConnectionMonitor {

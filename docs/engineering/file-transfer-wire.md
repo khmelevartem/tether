@@ -20,7 +20,7 @@ End is idempotent. If the sender cannot confirm it, the sender retries the ident
 
 ### Cancellation and reconnect
 
-While streaming an upload, the sender checks `POST /transfer-status` over a separate request every second, with a two-second timeout. This lets the sender stop while the upload socket is still writing. The receiver returns `200 OK` with `{"received":N}` counting committed files. An untracked sender gets `204 No Content` and stops polling for that upload.
+While streaming an upload, the sender checks `POST /transfer-status` over a separate request every second, with a two-second timeout. The receiver returns `200 OK` with `{"received":N}` counting committed files. For the matching active `X-Tether-Upload`, the response also includes `X-Tether-Offset`, the number of bytes written for that file, which can be zero. Status checks leave the upload active. The sender uses this offset for progress and the upload response to confirm the save. An untracked sender gets `204 No Content` and stops polling for that upload.
 
 Cancelling at the receiver aborts the current write and keeps all committed files. The receiver returns `409 Conflict` with `{"error":"receiver_cancelled"}` on status, upload and end requests until the next begin. The sender closes the source and stops the queue.
 

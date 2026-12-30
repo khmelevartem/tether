@@ -70,7 +70,7 @@ class BatchSenderTest {
         val sender = BatchSender(
             sendOne = { _, offset, progress ->
                 assertEquals(0L, offset)
-                progress(50L, 100L)
+                progress(50L, 20L)
                 throw UploadInterruptedException("dropped")
             },
             connectionMonitor = monitor,
@@ -778,7 +778,7 @@ class BatchSenderTest {
         val sender = BatchSender(
             sendOne = { _, _, onProgress ->
                 materializeGate.receive() // the openReadChannel export gap
-                onProgress(50L, 100L) // first byte → streaming begins
+                onProgress(50L, 50L) // first byte → streaming begins
                 streamGate.receive() // stay in-flight so a throttled progress emit lands
                 onProgress(100L, 100L)
             },

@@ -27,13 +27,21 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.readRemaining
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlinx.io.readByteArray
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -52,6 +60,94 @@ class PeerFileSenderTest {
         }
 
     private suspend fun OutgoingContent.ReadChannelContent.readUpload() = readFrom().readRemaining().readByteArray()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `sender follows the receiver even after copying the entire body`() = runTest {
+        val store = DiscoveredDevicesStore().also { it.upsert(device) }
+        val copied = CompletableDeferred<String>()
+        val saved = CompletableDeferred<Unit>()
+        var receiverBytes = 3L
+        val http = mockHttp { request ->
+            when (request.url.encodedPath) {
+                "/upload" -> {
+                    assertEquals(10, (request.body as OutgoingContent.ReadChannelContent).readUpload().size)
+                    copied.complete(requireNotNull(request.headers[UPLOAD_HEADER]))
+                    saved.await()
+                    respond("""{"savedPath":"/s"}""", headers = jsonHeaders)
+                }
+                "/transfer-status" -> {
+                    assertNull(request.url.parameters["reconnect"])
+                    assertEquals(copied.await(), request.headers[UPLOAD_HEADER])
+                    respond(
+                        """{"received":0}""",
+                        headers = headersOf(
+                            HttpHeaders.ContentType to listOf("application/json"),
+                            OFFSET_HEADER to listOf(receiverBytes.toString()),
+                        ),
+                    )
+                }
+                else -> respond("", headers = jsonHeaders)
+            }
+        }
+        val client = FileClient(http, senderFingerprint = "ab".repeat(32))
+        val sender = PeerFileSender(device.toPeerIdentity(), client, store)
+        val batch = BatchSender(
+            sendOne = sender::send,
+            beginTransfer = sender::beginTransfer,
+            endTransfer = sender::endTransfer,
+            connectionMonitor = sender,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val progress = mutableListOf<BatchProgress>()
+        try {
+            val transfer = async { batch.run(listOf(FakeFileSource("file", 10L))) { progress += it } }
+            copied.await()
+            advanceTimeBy(1_200)
+            val partial = assertIs<BatchProgress.Sending>(progress.last())
+            assertEquals(3L, partial.sentBytes)
+            assertEquals(3L, assertIs<PerFileStatus.InProgress>(partial.perFile.single()).bytesDone)
+
+            receiverBytes = 10L
+            advanceTimeBy(1_000)
+            val pendingSave = assertIs<BatchProgress.Sending>(progress.last())
+            assertEquals(10L, assertIs<PerFileStatus.InProgress>(pendingSave.perFile.single()).bytesDone)
+            assertFalse(transfer.isCompleted)
+
+            saved.complete(Unit)
+            assertEquals(BatchOutcome.AllSent, transfer.await())
+            assertIs<PerFileStatus.Done>(assertIs<BatchProgress.Completed>(progress.last()).perFile.single())
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun `a status without an offset releases local progress`() = runTest {
+        val store = DiscoveredDevicesStore().also { it.upsert(device) }
+        val http = mockHttp { request ->
+            if (request.url.encodedPath == "/transfer-status") {
+                respond("""{"received":0}""", headers = jsonHeaders)
+            } else {
+                (request.body as OutgoingContent.ReadChannelContent).readUpload()
+                awaitCancellation()
+            }
+        }
+        val client = FileClient(http, senderFingerprint = "ab".repeat(32))
+        val sender = PeerFileSender(device.toPeerIdentity(), client, store)
+        val localProgress = CompletableDeferred<Long>()
+        val transfer = async {
+            sender.send(FakeFileSource("file", 10L)) { copied, received ->
+                if (received == null) localProgress.complete(copied)
+            }
+        }
+        try {
+            assertEquals(10L, localProgress.await())
+        } finally {
+            transfer.cancelAndJoin()
+            http.close()
+        }
+    }
 
     private suspend fun TestScope.interruptedTransfer(
         received: Int,

@@ -279,8 +279,13 @@ class PeerTransferEngine(
             val state = _state.value
             val active = state.inboundSnapshot() ?: return@withLock null
             if (!reconnect && state is PeerTransferState.Reconnecting) return@withLock null
-            val offset = if (reconnect) uploads.retireAttempt(attemptId, active) ?: return@withLock null else 0L
-            TransferCheckpoint(active.perFile.count { it is PerFileStatus.Done }, offset)
+            val committed = active.perFile.count { it is PerFileStatus.Done }
+            if (reconnect) {
+                val offset = uploads.retireAttempt(attemptId, active) ?: return@withLock null
+                TransferCheckpoint(committed, offset)
+            } else {
+                TransferCheckpoint(committed, activeBytes = uploads.activeBytes(attemptId))
+            }
         }
 
     internal suspend fun <T> receiveUpload(

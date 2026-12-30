@@ -11,24 +11,30 @@ import com.tubetoast.tether.di.DefaultIosAppConfig
 import com.tubetoast.tether.di.IosAppContainer
 import com.tubetoast.tether.logging.initLogging
 import com.tubetoast.tether.presentation.RootScreen
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import platform.Foundation.NSNotificationCenter
 import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIApplicationState.UIApplicationStateActive
+import platform.UIKit.UIApplicationState.UIApplicationStateBackground
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIApplicationWillResignActiveNotification
 import ru.pocketbyte.kydra.log.KydraLog
@@ -56,7 +62,8 @@ fun MainViewController(notifications: IosReceiptNotifications) = run {
             }
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + exceptionHandler)
 
-            val active = MutableStateFlow(UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+            val app = UIApplication.sharedApplication
+            val active = MutableStateFlow(app.applicationState == UIApplicationStateActive)
             val receipts = container.receiptNotifications
             val posting = Mutex()
             val notificationJob = receipts.start(trackPhotoMoves = true) { receipt ->
@@ -82,15 +89,50 @@ fun MainViewController(notifications: IosReceiptNotifications) = run {
                 }
             }
 
+            val networkLock = Mutex()
+            var networking: Job? = null
+
+            fun startNetworking() {
+                if (networking?.isActive == true) return
+                networking = scope.launch(Dispatchers.Main.immediate, start = CoroutineStart.UNDISPATCHED) {
+                    networkLock.withLock {
+                        container.peerTransferEngineRegistry.engines.value.values
+                            .forEach { it.receiverForegrounded() }
+                        repeat(2) { attempt ->
+                            if (attempt > 0) delay(250)
+                            val failed = CompletableDeferred<Unit>()
+                            try {
+                                val name = container.nameStore.name.first { it.isNotBlank() }
+                                val port = container.fileServer.startSuspending { failed.complete(Unit) }
+                                container.mdnsDiscovery.start(name, port)
+                                container.nameRepublisher.start(this)
+                                container.rendezvousAnnouncer.start(this)
+                                container.healthMonitor.start(this)
+                                failed.await()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                log.error { "foreground networking failed: ${e.message ?: e}" }
+                            } finally {
+                                withContext(NonCancellable) {
+                                    container.healthMonitor.stop()
+                                    container.nameRepublisher.stop()
+                                    container.rendezvousAnnouncer.stop()
+                                    try {
+                                        container.mdnsDiscovery.stop()
+                                    } finally {
+                                        container.fileServer.stopSuspending()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             scope.launch {
                 container.nameStore.init()
-                val name = container.nameStore.name.first()
-                val port = container.fileServer.start()
-                container.mdnsDiscovery.start(name, port = port)
-                container.nameRepublisher.start(scope)
-                container.rendezvousAnnouncer.start(scope)
                 container.autoSendDispatcher.start()
-                container.healthMonitor.start(scope)
                 drainSharedFiles()
             }
 
@@ -114,10 +156,7 @@ fun MainViewController(notifications: IosReceiptNotifications) = run {
                 `object` = null,
                 queue = null,
             ) { _ ->
-                container.peerTransferEngineRegistry.engines.value.values.forEach { engine ->
-                    scope.launch(start = CoroutineStart.UNDISPATCHED) { engine.receiverForegrounded() }
-                }
-                container.healthMonitor.start(scope)
+                startNetworking()
             }
 
             val didEnterBackgroundObserver = NSNotificationCenter.defaultCenter.addObserverForName(
@@ -125,10 +164,10 @@ fun MainViewController(notifications: IosReceiptNotifications) = run {
                 `object` = null,
                 queue = null,
             ) { _ ->
-                container.healthMonitor.stop()
                 container.peerTransferEngineRegistry.engines.value.values.forEach { engine ->
                     scope.launch(start = CoroutineStart.UNDISPATCHED) { engine.receiverBackgrounded() }
                 }
+                networking?.cancel()
             }
 
             val sharedFilesObserver = NSNotificationCenter.defaultCenter.addObserverForName(
@@ -137,6 +176,8 @@ fun MainViewController(notifications: IosReceiptNotifications) = run {
                 queue = null,
             ) { _ -> drainSharedFiles() }
 
+            if (app.applicationState != UIApplicationStateBackground) startNetworking()
+
             onDispose {
                 notificationJob.cancel()
                 NSNotificationCenter.defaultCenter.removeObserver(resignActiveObserver)
@@ -144,13 +185,7 @@ fun MainViewController(notifications: IosReceiptNotifications) = run {
                 NSNotificationCenter.defaultCenter.removeObserver(willEnterForegroundObserver)
                 NSNotificationCenter.defaultCenter.removeObserver(didEnterBackgroundObserver)
                 NSNotificationCenter.defaultCenter.removeObserver(sharedFilesObserver)
-                container.healthMonitor.stop()
-                container.nameRepublisher.stop()
-                container.rendezvousAnnouncer.stop()
                 scope.cancel()
-                // scope is cancelled above; runBlocking for brief teardown.
-                runBlocking { container.mdnsDiscovery.stop() }
-                container.fileServer.stop()
                 lifecycle.stop()
                 lifecycle.destroy()
             }
