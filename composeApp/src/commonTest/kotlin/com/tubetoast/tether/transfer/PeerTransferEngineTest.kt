@@ -306,7 +306,7 @@ class PeerTransferEngineTest {
     @Test
     fun `completed transfer cleanup preserves the next claimed outbound`() = runTest {
         lateinit var engine: PeerTransferEngine
-        val allowSecondBegin = CompletableDeferred<Unit>()
+        val statesAtBegin = mutableListOf<PeerTransferState>()
         var secondClaimed = false
         val tracker = DefaultTransferActivityTracker(
             scope = backgroundScope,
@@ -325,7 +325,7 @@ class PeerTransferEngineTest {
             batchSenderFactory = {
                 BatchSender(
                     beginTransfer = { _, _ ->
-                        if (secondClaimed) allowSecondBegin.await()
+                        statesAtBegin.add(engine.state.value)
                         true
                     },
                     sendOne = { _, _, _ -> },
@@ -340,10 +340,8 @@ class PeerTransferEngineTest {
 
         assertTrue(engine.startOutbound(listOf(FakeFileSource("first", 10L))))
         runCurrent()
-        assertIs<PeerTransferState.ActiveOutbound.Claimed>(engine.state.value)
-
-        allowSecondBegin.complete(Unit)
-        runCurrent()
+        assertEquals(2, statesAtBegin.size)
+        assertIs<PeerTransferState.ActiveOutbound.Claimed>(statesAtBegin.last())
         assertIs<PeerTransferState.Sent>(engine.state.value)
     }
 
