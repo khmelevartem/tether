@@ -17,7 +17,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import ru.pocketbyte.kydra.log.KydraLog
 import ru.pocketbyte.kydra.log.error
@@ -42,8 +41,6 @@ actual class FileServer internal constructor(
 
     private var _port: Int = -1
     actual val port: Int get() = _port
-
-    actual fun start(): Int = runBlocking { startSuspending() }
 
     internal suspend fun startSuspending(onFailure: (Throwable) -> Unit = {}): Int {
         check(server == null) { "FileServer is already running" }
@@ -85,8 +82,6 @@ actual class FileServer internal constructor(
             throw e
         }
     }
-
-    actual fun stop() = runBlocking { stopSuspending() }
 
     internal suspend fun stopSuspending() {
         try {

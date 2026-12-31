@@ -36,7 +36,7 @@ actual class FileServer internal constructor(
     @Volatile private var _port: Int = -1
     actual val port: Int get() = _port
 
-    actual fun start(): Int {
+    fun start(): Int {
         check(server == null) { "FileServer is already running" }
         uploadStorage.ensureRoot()
         val srv = try {
@@ -65,7 +65,7 @@ actual class FileServer internal constructor(
         return resolvedPort
     }
 
-    actual fun stop() {
+    fun stop() {
         server?.stop(gracePeriodMillis = 500, timeoutMillis = 1_000)
         server = null
         _port = -1

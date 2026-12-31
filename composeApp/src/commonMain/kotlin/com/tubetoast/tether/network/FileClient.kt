@@ -198,7 +198,7 @@ open class FileClient(
         fileName: String,
         totalBytes: Long? = null,
         upload: Upload? = null,
-        onTrackedProgress: ((copiedBytes: Long, receiverBytes: Long) -> Unit)? = null,
+        onTrackedProgress: ((copiedBytes: Long, progressBytes: Long) -> Unit)? = null,
         onProgress: ((bytesTransferred: Long, totalBytes: Long?) -> Unit)? = null,
     ): SendResult {
         val offset = upload?.offset ?: 0L
@@ -237,30 +237,32 @@ open class FileClient(
         fileName: String,
         remainingBytes: Long?,
         upload: Upload?,
-        onTrackedProgress: ((copiedBytes: Long, receiverBytes: Long) -> Unit)?,
+        onTrackedProgress: ((copiedBytes: Long, progressBytes: Long) -> Unit)?,
         onProgress: (Long) -> Unit,
     ): SendResult = coroutineScope {
         val offset = upload?.offset ?: 0L
         val progressLock = Mutex()
         var copiedBytes = offset
         var receiverBytes = offset
+        var tracked = senderFingerprint != null
         val pipe = ByteChannel(autoFlush = true)
         val watchdog = launch {
             var lastCopiedBytes = offset
             var lastReceiverBytes = offset
             var stallTicks = 0
-            var tracked = senderFingerprint != null
             val timeoutTicks = noProgressTimeout.inWholeSeconds.coerceAtLeast(1)
             while (true) {
                 delay(1.seconds)
                 // CIO may keep streaming the body before reading an early HTTP rejection.
-                if (tracked) {
+                if (progressLock.withLock { tracked }) {
                     try {
                         val status = transferStatus(device, reconnect = false, attemptId = upload?.id)
-                        tracked = status != null
                         progressLock.withLock {
                             val sample = status?.activeBytes
-                            if (sample != null && sample > receiverBytes && sample <= copiedBytes) {
+                            if (status == null) {
+                                tracked = false
+                                onTrackedProgress?.invoke(copiedBytes, copiedBytes)
+                            } else if (sample != null && sample > receiverBytes && sample <= copiedBytes) {
                                 receiverBytes = sample
                                 onTrackedProgress?.invoke(copiedBytes, receiverBytes)
                             }
@@ -291,7 +293,7 @@ open class FileClient(
                 }
                 try {
                     copiedBytes = offset + sent
-                    onTrackedProgress?.invoke(copiedBytes, receiverBytes)
+                    onTrackedProgress?.invoke(copiedBytes, if (tracked) receiverBytes else copiedBytes)
                 } finally {
                     progressLock.unlock()
                 }

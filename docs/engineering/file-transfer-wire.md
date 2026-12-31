@@ -16,11 +16,11 @@ Each Tether request in a transfer carries the sender’s `X-Tether-Fingerprint` 
 
 Begin and end have empty bodies and return `200 OK` on success. Missing or invalid control fields and malformed fingerprints return `400 Bad Request`.
 
-End is idempotent. The sender retries an unconfirmed end once, using the last known address if discovery has lost the peer. The receiver checks the target in `X-Tether-Receiver` when present. Each attempt has a two-second timeout. If both attempts fail, the sender reports a connection error and keeps acknowledged files marked as delivered. A lost connection can leave the receiver without an end.
+End is idempotent. The sender retries an unconfirmed end once, using the last known address if discovery has lost the peer. When present, the target in `X-Tether-Receiver` must match the receiver or the request gets `404 Not Found`. Each attempt has a two-second timeout. If both attempts fail, the sender keeps acknowledged files marked as delivered and preserves an explicit cancellation or reports a connection error. A lost connection can leave the receiver without an end.
 
 ### Cancellation and reconnect
 
-While streaming an upload, the sender checks `POST /transfer-status` over a separate request every second, with a two-second timeout. The receiver returns `200 OK` with `{"received":N}` counting committed files. For the matching active `X-Tether-Upload`, the response also includes `X-Tether-Offset`, the number of bytes written for that file, which can be zero. Status checks leave the upload active. The sender uses this offset for progress and the upload response to confirm the save. An untracked sender gets `204 No Content` and stops polling for that upload.
+While streaming an upload, the sender checks `POST /transfer-status` over a separate request every second, with a two-second timeout. The receiver returns `200 OK` with `{"received":N}` counting committed files. For the matching active `X-Tether-Upload`, the response also includes `X-Tether-Offset`, the number of bytes written for that file, which can be zero. Status checks leave the upload active. The sender uses this offset for progress and the upload response to confirm the save. An untracked sender gets `204 No Content`, stops polling for that upload, and displays progress based on bytes copied locally.
 
 Cancelling at the receiver aborts the current write and keeps all committed files. The receiver returns `409 Conflict` with `{"error":"receiver_cancelled"}` on status, upload and end requests until the next begin. The sender closes the source and stops the queue.
 

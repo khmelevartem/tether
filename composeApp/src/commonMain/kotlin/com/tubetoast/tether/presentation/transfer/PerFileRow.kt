@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -72,6 +73,21 @@ fun PerFileRow(
     val colors = TetherTheme.colors
     val spacing = TetherTheme.spacing
     val accent = if (identityColor != Color.Unspecified) identityColor else null
+    val headerDescription = when {
+        isSenderSide -> null
+        status is PerFileStatus.Done -> listOfNotNull(
+            status.name,
+            status.size?.let(ByteFormatting::formatSize),
+            "received",
+        ).joinToString(", ")
+        status is PerFileStatus.Failed -> "${status.name}, not received."
+        else -> null
+    }
+    val headerModifier = if (headerDescription != null) {
+        Modifier.clearAndSetSemantics { contentDescription = headerDescription }
+    } else {
+        Modifier
+    }
 
     val rowModifier = if (status is PerFileStatus.Failed && isSenderSide) {
         if (isOnline) {
@@ -93,7 +109,7 @@ fun PerFileRow(
             .tetherRowDecoration(leadingAccent = accent, bottomDivider = false),
     ) {
         Row(
-            modifier = Modifier
+            modifier = headerModifier
                 .fillMaxWidth()
                 .height(RowHeight)
                 .padding(

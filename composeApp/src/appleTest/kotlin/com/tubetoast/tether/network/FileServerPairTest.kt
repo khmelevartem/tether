@@ -57,14 +57,14 @@ class FileServerPairTest {
             trustedDeviceStore = store,
             deviceKeyPair = keyPair,
         )
-        port = server.start()
+        port = server.startForTest()
         client = HttpClient(CIO) { install(ContentNegotiation) { json() } }
     }
 
     @AfterTest
     fun teardown() {
         client.close()
-        server.stop()
+        server.stopForTest()
         tempDirs.cleanup()
         cleanupTempStores.forEach { it.tearDown() }
         cleanupTempStores.clear()
@@ -116,7 +116,7 @@ class FileServerPairTest {
             trustedDeviceStore = throwingStore,
             deviceKeyPair = keyPair,
         )
-        val failPort = failServer.start()
+        val failPort = failServer.startForTest()
         try {
             runBlocking {
                 val response = client.post("http://localhost:$failPort/pair") {
@@ -126,7 +126,7 @@ class FileServerPairTest {
                 assertEquals(HttpStatusCode.InternalServerError, response.status)
             }
         } finally {
-            failServer.stop()
+            failServer.stopForTest()
         }
     }
 

@@ -65,7 +65,7 @@ class PeerFileSender(
     suspend fun send(
         source: FileSource,
         offset: Long = 0L,
-        onProgress: (copiedBytes: Long, receiverBytes: Long) -> Unit,
+        onProgress: (copiedBytes: Long, progressBytes: Long) -> Unit,
     ) {
         val device = address.first() ?: throw UploadInterruptedException("Peer missing from discovery")
         lastAddress = device
