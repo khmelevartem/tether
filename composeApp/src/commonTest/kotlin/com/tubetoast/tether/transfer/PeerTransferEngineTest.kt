@@ -304,6 +304,40 @@ class PeerTransferEngineTest {
     }
 
     @Test
+    fun `outbound result is published after releasing the transfer activity`() = runTest {
+        lateinit var engine: PeerTransferEngine
+        val statesAtRelease = mutableListOf<PeerTransferState>()
+        val tracker = DefaultTransferActivityTracker(
+            scope = backgroundScope,
+            onLastExit = { statesAtRelease.add(engine.state.value) },
+        )
+        engine = PeerTransferEngine(
+            peer = peer,
+            inboundUpdates = InboundUpdates(),
+            batchSenderFactory = {
+                BatchSender(
+                    sendOne = { _, _, _ -> },
+                    connectionMonitor = FakeConnectionMonitor(),
+                    tracker = tracker,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                )
+            },
+            scope = backgroundScope,
+            peerPreferencesStore = FakePeerPreferencesStore(),
+        )
+
+        assertTrue(engine.startOutbound(listOf(FakeFileSource("first", 10L))))
+        runCurrent()
+        assertIs<PeerTransferState.ActiveOutbound>(statesAtRelease.single())
+        assertIs<PeerTransferState.Sent>(engine.state.value)
+
+        engine.onDismiss()
+        assertTrue(engine.startOutbound(listOf(FakeFileSource("second", 20L))))
+        runCurrent()
+        assertIs<PeerTransferState.Sent>(engine.state.value)
+    }
+
+    @Test
     fun `a new transfer waits for the cancelled transfer end and keeps its claimed state`() = runTest {
         val frames = mutableListOf<String>()
         val finish = CompletableDeferred<Unit>()
