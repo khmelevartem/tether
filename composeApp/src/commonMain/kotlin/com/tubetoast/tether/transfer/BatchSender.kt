@@ -42,7 +42,7 @@ class PeerUnreachableException(
 /** One instance per batch attempt. */
 class BatchSender(
     private val sendOne:
-        suspend (FileSource, offset: Long, onProgress: (copiedBytes: Long, receiverBytes: Long) -> Unit) -> Unit,
+        suspend (FileSource, offset: Long, onProgress: (copiedBytes: Long, progressBytes: Long) -> Unit) -> Unit,
     private val connectionMonitor: ConnectionMonitor,
     private val reconnectionTimeout: Duration = ReconnectionTimeout.DEFAULT,
     private val progressThrottle: Duration = 100.milliseconds,
@@ -196,11 +196,11 @@ class BatchSender(
             val perFileFailure: FailureReason? = try {
                 coroutineScope {
                     val sendJob = launch {
-                        sendOne(src, offset) { copied, received ->
+                        sendOne(src, offset) { copied, progress ->
                             copiedBytes = copied
                             if (copied > offset) preparing = false
-                            if (received > bytesDone) {
-                                bytesDone = received
+                            if (progress > bytesDone) {
+                                bytesDone = progress
                                 rate.record(bytesDone - offset)
                                 perFile[i] = PerFileStatus.InProgress(src.name, src.sizeBytes, bytesDone)
                             }

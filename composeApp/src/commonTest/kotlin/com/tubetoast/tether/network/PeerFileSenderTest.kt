@@ -124,6 +124,49 @@ class PeerFileSenderTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `sender reports local progress when the receiver does not track the upload`() = runTest {
+        val store = DiscoveredDevicesStore().also { it.upsert(device) }
+        val copied = CompletableDeferred<Unit>()
+        val saved = CompletableDeferred<Unit>()
+        val http = mockHttp { request ->
+            when (request.url.encodedPath) {
+                "/upload" -> {
+                    assertEquals(10, (request.body as OutgoingContent.ReadChannelContent).readUpload().size)
+                    copied.complete(Unit)
+                    saved.await()
+                    respond("""{"savedPath":"/s"}""", headers = jsonHeaders)
+                }
+                "/transfer-status" -> respond("", status = HttpStatusCode.NoContent)
+                else -> respond("", headers = jsonHeaders)
+            }
+        }
+        val client = FileClient(http, senderFingerprint = "ab".repeat(32))
+        val sender = PeerFileSender(device.toPeerIdentity(), client, store)
+        val batch = BatchSender(
+            sendOne = sender::send,
+            beginTransfer = sender::beginTransfer,
+            endTransfer = sender::endTransfer,
+            connectionMonitor = sender,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val progress = mutableListOf<BatchProgress>()
+        try {
+            val transfer = async { batch.run(listOf(FakeFileSource("file", 10L))) { progress += it } }
+            copied.await()
+            advanceTimeBy(1_200)
+            val pendingSave = assertIs<BatchProgress.Sending>(progress.last())
+            assertEquals(10L, pendingSave.sentBytes)
+            assertEquals(10L, assertIs<PerFileStatus.InProgress>(pendingSave.perFile.single()).bytesDone)
+            assertFalse(transfer.isCompleted)
+            saved.complete(Unit)
+            assertEquals(BatchOutcome.AllSent, transfer.await())
+        } finally {
+            http.close()
+        }
+    }
+
     private suspend fun TestScope.interruptedTransfer(
         received: Int,
         status: HttpStatusCode = HttpStatusCode.OK,

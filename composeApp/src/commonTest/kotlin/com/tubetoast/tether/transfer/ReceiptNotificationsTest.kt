@@ -16,6 +16,19 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReceiptNotificationsTest {
+    private class RecordingReceivedFiles(
+        private val opened: MutableList<OpenTarget>,
+        private val failure: String?,
+        private val resolve: (OpenTarget) -> OpenTarget,
+    ) : ReceivedFiles {
+        override fun primaryTarget(target: OpenTarget) = resolve(target)
+
+        override suspend fun open(target: OpenTarget): String? {
+            opened.add(target)
+            return failure
+        }
+    }
+
     private val updates = InboundUpdates()
     private val names = mutableMapOf("alice" to "Alice", "bob" to "Bob")
     private val posted = mutableListOf<ReceiptNotification>()
@@ -31,14 +44,7 @@ class ReceiptNotificationsTest {
         updates = updates,
         nameFor = names::get,
         body = ::receivedCopy,
-        receivedFiles = object : ReceivedFiles {
-            override fun primaryTarget(target: OpenTarget) = resolve(target)
-
-            override suspend fun open(target: OpenTarget): String? {
-                opened.add(target)
-                return failure
-            }
-        },
+        receivedFiles = RecordingReceivedFiles(opened, failure, resolve),
     )
 
     private fun TestScope.engine(id: String) = PeerTransferEngine(

@@ -73,7 +73,7 @@ class FileServerConcurrencyTest {
         val n = 8
         val dir = newTempDir()
         val server = newTestServer(dir)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             val payloads = (0 until n).map { i -> "payload-$i".encodeToByteArray() }
@@ -101,7 +101,7 @@ class FileServerConcurrencyTest {
             assertEquals(expectedContents, savedContents, "all payloads must be saved intact")
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -109,7 +109,7 @@ class FileServerConcurrencyTest {
     fun abort_of_one_upload_does_not_delete_dir_shared_with_concurrent_sibling() {
         val dir = newTempDir()
         val server = newTestServer(dir)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -158,7 +158,7 @@ class FileServerConcurrencyTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 }

@@ -85,7 +85,7 @@ class FileServerTest {
     @Test
     fun health_endpoint_returns_200() {
         val server = newTestServer(newTempDir())
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -95,7 +95,7 @@ class FileServerTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -120,7 +120,7 @@ class FileServerTest {
 
     @Test
     fun stop_on_unstarted_does_not_throw() {
-        newTestServer(newTempDir()).stop()
+        newTestServer(newTempDir()).stopForTest()
     }
 
     @Test
@@ -145,11 +145,11 @@ class FileServerTest {
     @Test
     fun double_start_throws() {
         val server = newTestServer(newTempDir())
-        server.start()
+        server.startForTest()
         try {
-            assertFailsWith<IllegalStateException> { server.start() }
+            assertFailsWith<IllegalStateException> { server.startForTest() }
         } finally {
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -157,7 +157,7 @@ class FileServerTest {
     fun upload_saves_file_with_correct_content() {
         val dir = newTempDir()
         val server = newTestServer(dir)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -175,14 +175,14 @@ class FileServerTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
     @Test
     fun upload_without_name_returns_400() {
         val server = newTestServer(newTempDir())
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -194,7 +194,7 @@ class FileServerTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -202,7 +202,7 @@ class FileServerTest {
     fun upload_duplicate_filename_gets_numeric_suffix() {
         val dir = newTempDir()
         val server = newTestServer(dir)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -225,7 +225,7 @@ class FileServerTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -233,7 +233,7 @@ class FileServerTest {
     fun upload_with_dotdot_traversal_returns_400() {
         val dir = newTempDir()
         val server = newTestServer(dir)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -250,7 +250,7 @@ class FileServerTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -258,7 +258,7 @@ class FileServerTest {
     fun upload_nested_path_lands_at_correct_subdirectory() {
         val dir = newTempDir()
         val server = newTestServer(dir)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -274,7 +274,7 @@ class FileServerTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -282,7 +282,7 @@ class FileServerTest {
     fun upload_with_url_encoded_traversal_returns_400() {
         val dir = newTempDir()
         val server = newTestServer(dir)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -299,7 +299,7 @@ class FileServerTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -309,7 +309,7 @@ class FileServerTest {
         val outside = newTempDir()
         platform.posix.symlink(outside, "$dir/link-dir")
         val server = newTestServer(dir)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -325,7 +325,7 @@ class FileServerTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -335,7 +335,7 @@ class FileServerTest {
         val regularFile = "$parent/not-a-dir.txt"
         NSFileManager.defaultManager.createFileAtPath(regularFile, contents = null, attributes = null)
         val server = newTestServer(regularFile)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -352,7 +352,7 @@ class FileServerTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -376,7 +376,7 @@ class FileServerTest {
         val nested = "$parent/deep/nested"
         assertFalse(NSFileManager.defaultManager.fileExistsAtPath(nested))
         val server = newTestServer(nested)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -388,21 +388,21 @@ class FileServerTest {
             assertTrue(NSFileManager.defaultManager.fileExistsAtPath(nested))
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
     @Test
     fun restart_after_stop_succeeds() {
         val server = newTestServer(newTempDir())
-        val port1 = server.start()
+        val port1 = server.startForTest()
         assertTrue(port1 in 1024..65535)
-        server.stop()
-        val port2 = server.start()
+        server.stopForTest()
+        val port2 = server.startForTest()
         try {
             assertTrue(port2 in 1024..65535)
         } finally {
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -412,7 +412,7 @@ class FileServerTest {
         // down the streaming guarantee where JVM's copyTo and Apple's loop diverge.
         val dir = newTempDir()
         val server = newTestServer(dir)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             val sizeMb = 5
@@ -430,7 +430,7 @@ class FileServerTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 
@@ -440,7 +440,7 @@ class FileServerTest {
         // withTimeout fires mid-transfer deterministically across platforms.
         val dir = newTempDir()
         val server = newTestServer(dir)
-        val port = server.start()
+        val port = server.startForTest()
         val client = makeClient()
         try {
             runBlocking {
@@ -477,7 +477,7 @@ class FileServerTest {
             }
         } finally {
             client.close()
-            server.stop()
+            server.stopForTest()
         }
     }
 }
@@ -520,3 +520,11 @@ private class SlowContent(
         }
     }
 }
+
+// CIO must bind on its own dispatcher before the synchronous test fixture proceeds.
+@Suppress("ktlint:tether:no-run-blocking-in-tests")
+internal fun FileServer.startForTest(): Int = runBlocking { startSuspending() }
+
+// CIO shutdown joins its own worker coroutines before the fixture removes its files.
+@Suppress("ktlint:tether:no-run-blocking-in-tests")
+internal fun FileServer.stopForTest() = runBlocking { stopSuspending() }

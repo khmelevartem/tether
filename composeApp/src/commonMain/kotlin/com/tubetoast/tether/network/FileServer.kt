@@ -1,10 +1,6 @@
 package com.tubetoast.tether.network
 
 expect class FileServer {
-    /** The OS-assigned port after [start] is called; -1 before start. */
+    /** The bound port, or -1 while the server is stopped. */
     val port: Int
-
-    fun start(): Int
-
-    fun stop()
 }

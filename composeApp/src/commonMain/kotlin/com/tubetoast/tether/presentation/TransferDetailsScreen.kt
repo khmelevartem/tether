@@ -18,6 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
@@ -198,7 +201,7 @@ private fun TopBar(
                 contentDescription = if (isSenderSide) {
                     "Cancel transfer to $peerName"
                 } else {
-                    "Cancel incoming transfer from $peerName"
+                    "Cancel transfer from $peerName"
                 },
                 variant = ButtonVariant.Destructive,
             )
@@ -217,7 +220,7 @@ private fun AggregateStrip(
     BodyText(
         text = aggregateStripCopy(sentCount, totalCount, failedCount, isSenderSide),
         color = TetherTheme.colors.textMuted,
-        modifier = modifier,
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
 }
 
