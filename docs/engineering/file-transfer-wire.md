@@ -20,7 +20,7 @@ End is idempotent. The sender retries an unconfirmed end once, using the last kn
 
 ### Cancellation and reconnect
 
-While streaming an upload, the sender checks `POST /transfer-status` over a separate request every second, with a two-second timeout. The receiver returns `200 OK` with `{"received":N}` counting committed files. For the matching active `X-Tether-Upload`, the response also includes `X-Tether-Offset`, the number of bytes written for that file, which can be zero. Status checks leave the upload active. The sender uses this offset for progress and the upload response to confirm the save. An untracked sender gets `204 No Content`, stops polling for that upload, and displays progress based on bytes copied locally.
+While streaming an upload, the sender checks `POST /transfer-status` over a separate request every second, with a two-second timeout. The receiver returns `200 OK` with `{"received":N}` counting committed files. For the matching active `X-Tether-Upload`, the response also includes `X-Tether-Offset`, the number of bytes written for that file, which can be zero. Status checks leave the upload active. The sender uses this offset for progress and the upload response to confirm the save. A transfer that begins without tracking at the receiver remains untracked until the next `POST /transfer-begin`. On `204 No Content`, the sender stops polling for that upload and displays progress based on bytes copied locally.
 
 Cancelling at the receiver aborts the current write and keeps all committed files. The receiver returns `409 Conflict` with `{"error":"receiver_cancelled"}` on status, upload and end requests until the next begin. The sender closes the source and stops the queue.
 
@@ -79,7 +79,7 @@ The sanitizer lives in `commonMain` so the sender can pre-validate before hittin
 
 ### Layer 2 — canonical realisation, in the storage seam
 
-Resolve each sanitised path under the save location recorded for the transfer. For a provider tree, descend from the granted folder one segment at a time. For filesystem destinations, the path the OS opens must remain inside the save folder after resolution. Check for the following cases.
+Resolve each sanitised path under the save location recorded for the transfer. For a provider tree, descend from the granted folder one segment at a time. For filesystem destinations, the path the OS opens must remain inside the downloads root after resolution. Check for the following cases.
 
 - **Symlinks inside the root pointing outside** it. Lexical sanitization sees only the string; only OS-level path realisation resolves the symlink.
 - **Case-folding collisions** on case-insensitive volumes (macOS HFS+/APFS default, Windows). Whether two strings name the same entry is a filesystem property, not a string property.
@@ -96,7 +96,7 @@ Desktop and Apple share the file reservation and cleanup algorithm. Before reser
 Responsibilities owned by the seam:
 
 - **Resolve** a sanitised relative path to a handle carrying the reserved path or content URI and the list of parent directories created during the call. Resolution atomically creates an empty placeholder file at the destination before returning, so two concurrent uploads for the same leaf name are guaranteed distinct paths. The handle scopes all subsequent operations; callers hold it until commit or abort.
-- **Enforce** containment within the save location before reserving a destination.
+- **Enforce** containment within the downloads root before reserving a destination.
 - **Stream** the request body into the destination — no full buffering. Detect and surface short writes.
 - **Commit** the file as visible to the user on success, **abort** on failure: delete the partial destination file and remove only the empty parent directories the handle owns.
 

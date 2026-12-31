@@ -22,18 +22,29 @@ sealed interface OpenTarget {
     data object Details : OpenTarget
 
     companion object {
-        fun forFiles(files: List<PerFileStatus.Done>): OpenTarget? {
-            if (files.isEmpty()) return null
-            if (files.all { it.inPhotos }) return Photos
-            if (files.any { it.inPhotos }) return Details
-            val firstFile = files.first()
-            if (files.size == 1) return firstFile.savedPath?.let { File(it, firstFile.savedFolders.lastOrNull()) }
-            if (files.any { it.savedPath == null }) return null
-            val folders = files.map { it.folders() }
-            val first = folders.first()
-            val depth = first.indices.takeWhile { i -> folders.all { it.getOrNull(i) == first[i] } }.size
-            return first.getOrNull(depth - 1)?.let { Folder(it) } ?: Details
-        }
+        fun forFiles(
+            files: List<PerFileStatus.Done>,
+            primaryTarget: (OpenTarget) -> OpenTarget = { it },
+        ): OpenTarget? = when {
+            files.isEmpty() -> null
+            files.all { it.inPhotos } -> Photos
+            files.any { it.inPhotos } -> Details
+            files.size == 1 -> files.single().let { file ->
+                file.savedPath?.let {
+                    File(
+                        it,
+                        file.savedFolders.lastOrNull(),
+                    )
+                }
+            }
+            files.any { it.savedPath == null } -> null
+            else -> {
+                val folders = files.map { it.folders() }
+                val first = folders.first()
+                val depth = first.indices.takeWhile { i -> folders.all { it.getOrNull(i) == first[i] } }.size
+                first.getOrNull(depth - 1)?.let { Folder(it) } ?: Details
+            }
+        }?.let(primaryTarget)
 
         fun folderFor(file: PerFileStatus.Done): Folder? =
             if (file.inPhotos) null else file.folders().lastOrNull()?.let { Folder(it) }

@@ -109,7 +109,7 @@ fi
 if smoke_android_receipt "$ANDROID_SERIAL" "$ANDROID_SRC"; then
   echo "PASS: send Desktop→Android — byte-identical"
 else
-  echo "FAIL: Android receipt changed or inaccessible in shared storage — $ANDROID_NAME_FILE"
+  echo "FAIL: Android received file changed or inaccessible in shared storage — $ANDROID_NAME_FILE"
 fi
 "${device[@]}" shell am force-stop com.tubetoast.tether
 echo "PASS: force-stop"

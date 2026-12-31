@@ -48,7 +48,7 @@ internal fun List<PerFileStatus.Done>.rowActions(
     primaryTarget: (OpenTarget) -> OpenTarget = { it },
 ) = associateWith { file ->
     previous[file] ?: run {
-        val primary = OpenTarget.forFiles(listOf(file))?.let(primaryTarget)
+        val primary = OpenTarget.forFiles(listOf(file), primaryTarget)
         val folder = if (primary is OpenTarget.Folder) null else OpenTarget.folderFor(file)
         listOfNotNull(primary.action(file.name), folder.action(file.name))
     }
@@ -65,8 +65,7 @@ internal fun PeerTransferState.receiptActions(
     val files = perFileList().filterIsInstance<PerFileStatus.Done>()
     val card = if (this is PeerTransferState.Received) {
         OpenTarget
-            .forFiles(files)
-            ?.let(primaryTarget)
+            .forFiles(files, primaryTarget)
             .action(files.singleOrNull()?.name.orEmpty(), "Open folder for files from $peerName")
     } else {
         null

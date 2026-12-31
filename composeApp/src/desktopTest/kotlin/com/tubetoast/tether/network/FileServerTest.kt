@@ -250,6 +250,43 @@ class FileServerTest {
     }
 
     @Test
+    fun `reverse discovery leaves an untracked upload untracked until the next begin`() {
+        val scope = CoroutineScope(Dispatchers.Default)
+        val registry = fakePeerTransferEngineRegistry(scope)
+        val discovered = DiscoveredDevicesStore()
+        val sender = "ab".repeat(32)
+        val root = Files.createTempDirectory("untracked-upload").toFile().also(cleanupPaths::add)
+        val url = "http://localhost:${newServer(root, registry = registry, discovered = discovered).start()}"
+        try {
+            HttpClient(CIO).use { client ->
+                runBlocking {
+                    suspend fun post(path: String, bytes: ByteArray = byteArrayOf()) = client
+                        .post("$url/$path") {
+                            header(FINGERPRINT_HEADER, sender)
+                            setBody(bytes)
+                        }.status
+
+                    assertEquals(HttpStatusCode.OK, post("transfer-begin?totalFiles=1"))
+                    discovered.upsert(Device("Sender", "127.0.0.1", 9100, sender))
+                    val engine = registry.engineFor(PeerIdentity(sender))
+
+                    assertEquals(HttpStatusCode.NoContent, post("transfer-status"))
+                    assertEquals(HttpStatusCode.OK, post("upload?name=in.txt", byteArrayOf(1)))
+                    assertEquals(HttpStatusCode.OK, post("transfer-end?sentFiles=1&cancelled=false"))
+                    assertContentEquals(byteArrayOf(1), root.resolve("in.txt").readBytes())
+                    assertIs<PeerTransferState.Idle>(engine.state.value)
+
+                    assertEquals(HttpStatusCode.OK, post("transfer-begin?totalFiles=1"))
+                    assertEquals(HttpStatusCode.OK, post("transfer-status"))
+                    assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
+                }
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `a simultaneous outbound claim rejects inbound framing before any file is created`() {
         val scope = CoroutineScope(StandardTestDispatcher())
         val registry = fakePeerTransferEngineRegistry(scope)

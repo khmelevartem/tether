@@ -11,6 +11,7 @@ import com.tubetoast.tether.protocol.PeerIdentity
 import com.tubetoast.tether.security.TrustedDeviceStore
 import com.tubetoast.tether.security.deviceIdFromPublicKey
 import com.tubetoast.tether.transfer.NoOpTransferActivityTracker
+import com.tubetoast.tether.transfer.PeerTransferEngine
 import com.tubetoast.tether.transfer.PeerTransferEngineRegistry
 import com.tubetoast.tether.transfer.ReceiveEvent
 import com.tubetoast.tether.transfer.ReceiverCancelledException
@@ -106,6 +107,9 @@ internal fun Application.installFileServerRoutes(
     registry: PeerTransferEngineRegistry?,
     destinations: UploadDestinations?,
 ) {
+    suspend fun trackedReceiver(fingerprint: String): PeerTransferEngine? =
+        registry?.existingEngine(PeerIdentity(fingerprint))?.takeIf { it.hasTrackedInbound() }
+
     install(ContentNegotiation) { json() }
     routing {
         get("/health") { call.respond(HttpStatusCode.OK, "Tether OK") }
@@ -206,7 +210,7 @@ internal fun Application.installFileServerRoutes(
                 }
                 call.response.headers.append(FINGERPRINT_HEADER, ownFingerprint)
             }
-            val receiver = registry?.existingEngine(PeerIdentity(fingerprint))
+            val receiver = trackedReceiver(fingerprint)
             if (receiver == null) {
                 call.respond(HttpStatusCode.NoContent)
                 return@post
@@ -248,7 +252,7 @@ internal fun Application.installFileServerRoutes(
                 call.respond(HttpStatusCode.NotFound)
                 return@post
             }
-            val receiver = registry?.existingEngine(PeerIdentity(fingerprint))
+            val receiver = trackedReceiver(fingerprint)
             if (receiver?.handleInbound(ReceiveEvent.BatchCompleted(sent, cancelled)) == false) {
                 call.respond(HttpStatusCode.Conflict, mapOf("error" to "receiver_cancelled"))
                 return@post
@@ -259,7 +263,7 @@ internal fun Application.installFileServerRoutes(
         post("/upload") {
             val request = UploadRequest.parse(call) ?: return@post
             val relativePath = request.start.name
-            val receiver = request.fingerprint?.let { registry?.existingEngine(PeerIdentity(it)) }
+            val receiver = request.fingerprint?.let { trackedReceiver(it) }
             try {
                 if (request.resumeFrom != null && receiver == null) throw UploadAborted(receiverCancelled = false)
                 val path = if (receiver == null) {

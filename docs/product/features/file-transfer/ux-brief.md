@@ -84,8 +84,8 @@ DeviceListScreen is owned by [device-list/ux-brief.md](../device-list/ux-brief.m
 - Tap pending-outbound banner [Cancel button]: clears pending selection, dismisses the banner. No confirm dialog. Available in both default and busy-peer banner variants.
 - Tap PeerCard body when pending outbound exists and the peer is Idle: initiates send to that peer. On any platform: first shows LargeSelectionConfirmDialog if threshold exceeded, then transitions card to Active outbound.
 - Tap PeerCard body when pending outbound exists and the peer is busy (Active outbound / Active inbound / Connection paused / reconnecting): no card-state change; pending selection preserved; banner switches to (or re-asserts) the busy-peer variant naming this peer. Tapping the busy card's own [Cancel button] (the in-card transfer cancel) is unaffected and still cancels the in-flight transfer per PeerCard.
-- Tapping the body of a terminal card keeps the selection and shows the terminal-display banner. Open, Show details, Dismiss and sender-side Retry remain available. Dismiss returns the card to Idle. The next tap starts the pending send.
-- Tap PeerCard body when no pending outbound exists: on Android/iOS, opens the picker-mode chooser sheet. On macOS/Desktop, opens system file dialog. (This extends device-list's "tap reachable PeerCard → file-send flow" hand-off.)
+- With a pending send, tapping the body of a terminal card keeps the selection and shows the terminal-display banner. Open, Show details, Dismiss and sender-side Retry remain available. Dismiss returns the card to Idle. The next tap starts the pending send.
+- Tap the body of an Idle PeerCard when no pending outbound exists. On Android/iOS, this opens the picker-mode chooser sheet. On macOS/Desktop, it opens the system file dialog. (This extends device-list's "tap reachable PeerCard → file-send flow" hand-off.)
 - All other PeerCard interactions: handled within the card itself (see PeerCard below).
 
 **Copy contributed by file-transfer.**
@@ -337,7 +337,7 @@ Brief inline state. Persistent — does not self-dismiss.
 
 **Purpose.** A bottom sheet on Android and iOS that lets the user choose which system picker to invoke — Photos, Files, or Folder — before a send flow begins.
 
-**Entry points.** Tapping a PeerCard body on Android or iOS when no pending outbound exists (in-app send flow).
+**Entry points.** Tapping the body of an Idle PeerCard on Android or iOS when no pending outbound exists (in-app send flow).
 
 **Layout.**
 
@@ -559,7 +559,7 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
 
 **Interactions.**
 
-- Tap save location row (editable platforms): opens system folder picker. On confirmation, path updates in the row.
+- On editable platforms, tapping the save location row opens the system folder picker. After a successful selection, the row shows the new path. If changing the location fails, the row keeps the current path and shows an inline error.
 - Tap save location row (iOS): no action.
 - Tap save-to-Photos toggle (iOS): flips On/Off immediately, no confirm dialog. Flipping On does not itself trigger the OS prompt — the prompt fires at the next actual media save (see § Flows). Flipping Off stops future gallery copies; it requests no permission and removes nothing already saved.
 - Tap large-selection warning toggle: flips On/Off immediately. When flipped to On, re-enables LargeSelectionConfirmDialog for future large selections.
@@ -568,6 +568,7 @@ The denied-permission recovery caption (a caption variant shown beneath the On t
 
 - "File Transfer"
 - "Save location"
+- "Couldn't change the save location. Choose another folder."
 - "Downloads/Tether/" (or platform-specific default path)
 - "On My iPhone → Tether/" (iOS)
 - "iOS does not allow changing this location."
