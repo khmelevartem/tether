@@ -30,8 +30,6 @@ import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -67,7 +65,7 @@ class PeerFileSenderTest {
         val store = DiscoveredDevicesStore().also { it.upsert(device) }
         val copied = CompletableDeferred<String>()
         val saved = CompletableDeferred<Unit>()
-        var receiverBytes = 3L
+        var receiverBytes: Long? = null
         val http = mockHttp { request ->
             when (request.url.encodedPath) {
                 "/upload" -> {
@@ -83,7 +81,7 @@ class PeerFileSenderTest {
                         """{"received":0}""",
                         headers = headersOf(
                             HttpHeaders.ContentType to listOf("application/json"),
-                            OFFSET_HEADER to listOf(receiverBytes.toString()),
+                            OFFSET_HEADER to listOfNotNull(receiverBytes?.toString()),
                         ),
                     )
                 }
@@ -104,6 +102,10 @@ class PeerFileSenderTest {
             val transfer = async { batch.run(listOf(FakeFileSource("file", 10L))) { progress += it } }
             copied.await()
             advanceTimeBy(1_200)
+            assertEquals(0L, assertIs<BatchProgress.Sending>(progress.last()).sentBytes)
+
+            receiverBytes = 3L
+            advanceTimeBy(1_000)
             val partial = assertIs<BatchProgress.Sending>(progress.last())
             assertEquals(3L, partial.sentBytes)
             assertEquals(3L, assertIs<PerFileStatus.InProgress>(partial.perFile.single()).bytesDone)
@@ -118,33 +120,6 @@ class PeerFileSenderTest {
             assertEquals(BatchOutcome.AllSent, transfer.await())
             assertIs<PerFileStatus.Done>(assertIs<BatchProgress.Completed>(progress.last()).perFile.single())
         } finally {
-            http.close()
-        }
-    }
-
-    @Test
-    fun `a status without an offset releases local progress`() = runTest {
-        val store = DiscoveredDevicesStore().also { it.upsert(device) }
-        val http = mockHttp { request ->
-            if (request.url.encodedPath == "/transfer-status") {
-                respond("""{"received":0}""", headers = jsonHeaders)
-            } else {
-                (request.body as OutgoingContent.ReadChannelContent).readUpload()
-                awaitCancellation()
-            }
-        }
-        val client = FileClient(http, senderFingerprint = "ab".repeat(32))
-        val sender = PeerFileSender(device.toPeerIdentity(), client, store)
-        val localProgress = CompletableDeferred<Long>()
-        val transfer = async {
-            sender.send(FakeFileSource("file", 10L)) { copied, received ->
-                if (received == null) localProgress.complete(copied)
-            }
-        }
-        try {
-            assertEquals(10L, localProgress.await())
-        } finally {
-            transfer.cancelAndJoin()
             http.close()
         }
     }

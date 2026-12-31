@@ -42,7 +42,7 @@ class PeerUnreachableException(
 /** One instance per batch attempt. */
 class BatchSender(
     private val sendOne:
-        suspend (FileSource, offset: Long, onProgress: (copiedBytes: Long, receiverBytes: Long?) -> Unit) -> Unit,
+        suspend (FileSource, offset: Long, onProgress: (copiedBytes: Long, receiverBytes: Long) -> Unit) -> Unit,
     private val connectionMonitor: ConnectionMonitor,
     private val reconnectionTimeout: Duration = ReconnectionTimeout.DEFAULT,
     private val progressThrottle: Duration = 100.milliseconds,
@@ -199,9 +199,8 @@ class BatchSender(
                         sendOne(src, offset) { copied, received ->
                             copiedBytes = copied
                             if (copied > offset) preparing = false
-                            val visible = (received ?: copied).coerceIn(offset, copied)
-                            if (visible > bytesDone) {
-                                bytesDone = visible
+                            if (received > bytesDone) {
+                                bytesDone = received
                                 rate.record(bytesDone - offset)
                                 perFile[i] = PerFileStatus.InProgress(src.name, src.sizeBytes, bytesDone)
                             }

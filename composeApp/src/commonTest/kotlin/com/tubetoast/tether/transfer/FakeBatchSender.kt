@@ -4,7 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlin.time.Duration.Companion.milliseconds
 
 internal fun fakeBatchSender(
-    sendOneOverride: (suspend (FileSource, (Long, Long?) -> Unit) -> Unit)? = null,
+    sendOneOverride: (suspend (FileSource, (Long, Long) -> Unit) -> Unit)? = null,
     pauseChannel: kotlinx.coroutines.channels.Channel<Unit>? = null,
 ): () -> BatchSender = {
     BatchSender(
@@ -13,7 +13,7 @@ internal fun fakeBatchSender(
                 sendOneOverride(src, onProgress)
             } else {
                 pauseChannel?.receive()
-                onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+                onProgress(src.sizeBytes ?: 0L, src.sizeBytes ?: 0L)
             }
         },
         connectionMonitor = FakeConnectionMonitor(),

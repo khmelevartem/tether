@@ -37,7 +37,7 @@ class ReconnectionTest {
                     2 -> pauseOnSecond.receive()
                     4 -> pauseOnFourth.receive()
                 }
-                onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+                onProgress(src.sizeBytes ?: 0L, src.sizeBytes ?: 0L)
             },
             connectionMonitor = monitor,
             progressThrottle = 100.milliseconds,
@@ -79,7 +79,7 @@ class ReconnectionTest {
             sendOne = { src, _, onProgress ->
                 sendCount++
                 if (sendCount == 2 || sendCount == 3) pause.receive()
-                onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+                onProgress(src.sizeBytes ?: 0L, src.sizeBytes ?: 0L)
             },
             connectionMonitor = monitor,
             progressThrottle = 100.milliseconds,
@@ -117,7 +117,7 @@ class ReconnectionTest {
             sendOne = { src, _, onProgress ->
                 sendCount++
                 if (sendCount == 2 || sendCount == 3) pause.receive()
-                onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+                onProgress(src.sizeBytes ?: 0L, src.sizeBytes ?: 0L)
             },
             connectionMonitor = monitor,
             progressThrottle = 100.milliseconds,

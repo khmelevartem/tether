@@ -56,7 +56,7 @@ class TransferDetailsComponentTest {
     private fun buildPeerComponent(
         scope: kotlinx.coroutines.CoroutineScope,
         pauseChannel: Channel<Unit>? = null,
-        sendOneOverride: (suspend (FileSource, (Long, Long?) -> Unit) -> Unit)? = null,
+        sendOneOverride: (suspend (FileSource, (Long, Long) -> Unit) -> Unit)? = null,
     ): PeerTransferComponent {
         val lifecycle = LifecycleRegistry()
         lifecycle.resume()
@@ -142,7 +142,7 @@ class TransferDetailsComponentTest {
                     "b.txt" -> fileBPause.receive()
                     "c.txt" -> fileCPause.receive()
                 }
-                onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+                onProgress(src.sizeBytes ?: 0L, src.sizeBytes ?: 0L)
             },
         )
         val details = buildDetails(peerComponent)
@@ -220,7 +220,7 @@ class TransferDetailsComponentTest {
                 if (src.name == "b.txt" && sendCalls["b.txt"] == 1) {
                     throw ReceiverWriteFailedException(507)
                 }
-                onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+                onProgress(src.sizeBytes ?: 0L, src.sizeBytes ?: 0L)
             },
         )
         val details = buildDetails(peerComponent)
