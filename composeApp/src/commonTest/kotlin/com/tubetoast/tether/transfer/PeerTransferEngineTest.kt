@@ -33,7 +33,7 @@ class PeerTransferEngineTest {
 
     private fun TestScope.buildEngine(
         pauseChannel: Channel<Unit>? = null,
-        sendOneOverride: (suspend (FileSource, (Long, Long?) -> Unit) -> Unit)? = null,
+        sendOneOverride: (suspend (FileSource, (Long, Long) -> Unit) -> Unit)? = null,
         scope: kotlinx.coroutines.CoroutineScope,
         timeSource: TimeSource = testScheduler.timeSource,
         inboundUpdates: InboundUpdates = InboundUpdates(),
@@ -873,7 +873,7 @@ class PeerTransferEngineTest {
                 if (src.name == "b.txt" && sendCalls["b.txt"] == 1) {
                     throw ReceiverWriteFailedException(507)
                 }
-                onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+                onProgress(src.sizeBytes ?: 0L, src.sizeBytes ?: 0L)
             },
         )
 
@@ -989,7 +989,7 @@ class PeerTransferEngineTest {
                 if (src.name == "b.txt" && sendCalls["b.txt"] == 1) {
                     throw ReceiverWriteFailedException(507)
                 }
-                onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+                onProgress(src.sizeBytes ?: 0L, src.sizeBytes ?: 0L)
             },
         )
 
@@ -1013,7 +1013,7 @@ class PeerTransferEngineTest {
             scope = backgroundScope,
             sendOneOverride = { src, onProgress ->
                 if (src.name == "b.txt") throw PeerUnreachableException()
-                onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+                onProgress(src.sizeBytes ?: 0L, src.sizeBytes ?: 0L)
             },
         )
 
@@ -1031,7 +1031,7 @@ class PeerTransferEngineTest {
             scope = backgroundScope,
             sendOneOverride = { src, onProgress ->
                 if (src.name == "b.txt") throw ReceiverWriteFailedException(507)
-                onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+                onProgress(src.sizeBytes ?: 0L, src.sizeBytes ?: 0L)
             },
         )
 
@@ -1051,7 +1051,7 @@ class PeerTransferEngineTest {
                 when (src.name) {
                     "b.txt" -> throw PeerUnreachableException()
                     "c.txt" -> throw ReceiverWriteFailedException(507)
-                    else -> onProgress(src.sizeBytes ?: 0L, src.sizeBytes)
+                    else -> onProgress(src.sizeBytes ?: 0L, src.sizeBytes ?: 0L)
                 }
             },
         )
