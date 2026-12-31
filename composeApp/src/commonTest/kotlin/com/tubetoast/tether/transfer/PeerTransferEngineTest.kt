@@ -304,18 +304,30 @@ class PeerTransferEngineTest {
     }
 
     @Test
-    fun `outbound result is published after releasing the transfer activity`() = runTest {
+    fun `completed transfer cleanup preserves the next claimed outbound`() = runTest {
         lateinit var engine: PeerTransferEngine
-        val statesAtRelease = mutableListOf<PeerTransferState>()
+        val allowSecondBegin = CompletableDeferred<Unit>()
+        var secondClaimed = false
         val tracker = DefaultTransferActivityTracker(
             scope = backgroundScope,
-            onLastExit = { statesAtRelease.add(engine.state.value) },
+            onLastExit = {
+                if (!secondClaimed) {
+                    assertIs<PeerTransferState.Sent>(engine.state.value)
+                    engine.onDismiss()
+                    assertTrue(engine.startOutbound(listOf(FakeFileSource("second", 20L))))
+                    secondClaimed = true
+                }
+            },
         )
         engine = PeerTransferEngine(
             peer = peer,
             inboundUpdates = InboundUpdates(),
             batchSenderFactory = {
                 BatchSender(
+                    beginTransfer = { _, _ ->
+                        if (secondClaimed) allowSecondBegin.await()
+                        true
+                    },
                     sendOne = { _, _, _ -> },
                     connectionMonitor = FakeConnectionMonitor(),
                     tracker = tracker,
@@ -328,11 +340,9 @@ class PeerTransferEngineTest {
 
         assertTrue(engine.startOutbound(listOf(FakeFileSource("first", 10L))))
         runCurrent()
-        assertIs<PeerTransferState.ActiveOutbound>(statesAtRelease.single())
-        assertIs<PeerTransferState.Sent>(engine.state.value)
+        assertIs<PeerTransferState.ActiveOutbound.Claimed>(engine.state.value)
 
-        engine.onDismiss()
-        assertTrue(engine.startOutbound(listOf(FakeFileSource("second", 20L))))
+        allowSecondBegin.complete(Unit)
         runCurrent()
         assertIs<PeerTransferState.Sent>(engine.state.value)
     }
