@@ -215,16 +215,16 @@ class PeerTransferEngine(
         val owner = currentCoroutineContext().job
         val sender = batchSenderFactory()
         currentSender = sender
+        var completed = false
         try {
             sender.run(sources, { source -> source.name in cancelledFileNames.value }) { progress ->
+                if (progress is BatchProgress.Completed) completed = true
                 _state.update { current -> if (owner.isActive) PeerTransferState.fromOutbound(progress) else current }
             }
         } finally {
             currentSender = null
             _state.update { current ->
-                if (owner.isActive &&
-                    current is PeerTransferState.ActiveOutbound
-                ) {
+                if (!completed && owner.isActive && current is PeerTransferState.ActiveOutbound) {
                     current.cancelled()
                 } else {
                     current
