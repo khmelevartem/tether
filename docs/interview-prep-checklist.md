@@ -113,7 +113,7 @@
 - [x] `Job` vs `SupervisorJob` — поведение при ошибке дочернего корутина
 - [x] `coroutineScope` vs `supervisorScope` — разница в обработке исключений
 - [x] Отмена: `cancel()`, `CancellationException`, `isActive`, `ensureActive`, `yield`
-- [ ] `NonCancellable` — зачем, как использовать в `finally`
+- [x] `NonCancellable` — зачем, как использовать в `finally`
 - [ ] Исключение в `async` без `await` — куда девается, когда выбрасывается
 
 ### Dispatchers

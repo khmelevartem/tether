@@ -304,6 +304,48 @@ class PeerTransferEngineTest {
     }
 
     @Test
+    fun `completed transfer cleanup preserves the next claimed outbound`() = runTest {
+        lateinit var engine: PeerTransferEngine
+        val statesAtBegin = mutableListOf<PeerTransferState>()
+        var secondClaimed = false
+        val tracker = DefaultTransferActivityTracker(
+            scope = backgroundScope,
+            onLastExit = {
+                if (!secondClaimed) {
+                    assertIs<PeerTransferState.Sent>(engine.state.value)
+                    engine.onDismiss()
+                    assertTrue(engine.startOutbound(listOf(FakeFileSource("second", 20L))))
+                    secondClaimed = true
+                }
+            },
+        )
+        engine = PeerTransferEngine(
+            peer = peer,
+            inboundUpdates = InboundUpdates(),
+            batchSenderFactory = {
+                BatchSender(
+                    beginTransfer = { _, _ ->
+                        statesAtBegin.add(engine.state.value)
+                        true
+                    },
+                    sendOne = { _, _, _ -> },
+                    connectionMonitor = FakeConnectionMonitor(),
+                    tracker = tracker,
+                    dispatcher = StandardTestDispatcher(testScheduler),
+                )
+            },
+            scope = backgroundScope,
+            peerPreferencesStore = FakePeerPreferencesStore(),
+        )
+
+        assertTrue(engine.startOutbound(listOf(FakeFileSource("first", 10L))))
+        runCurrent()
+        assertEquals(2, statesAtBegin.size)
+        assertIs<PeerTransferState.ActiveOutbound.Claimed>(statesAtBegin.last())
+        assertIs<PeerTransferState.Sent>(engine.state.value)
+    }
+
+    @Test
     fun `a new transfer waits for the cancelled transfer end and keeps its claimed state`() = runTest {
         val frames = mutableListOf<String>()
         val finish = CompletableDeferred<Unit>()
