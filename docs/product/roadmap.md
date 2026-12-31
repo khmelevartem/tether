@@ -22,7 +22,7 @@ Done = a non-technical user can install Tether on their phone (Android/iOS) and 
 Things the user will ask for soon after MVP, but that the product can survive without at launch.
 
 - Resume a partial file after the [reconnect window](../glossary.md#technical) expires.
-- Settings screen — device name, default save folder, UI theme, "share Tether" link.
+- Settings screen — device name, UI theme, "share Tether" link.
 - Onboarding polish — first-launch experience, permission prompts.
 
 ## Later

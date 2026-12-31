@@ -32,7 +32,7 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 3. If this is a first encounter with that peer, the [pairing](../pairing/spec.md) SAS dialog appears on both sides; user confirms.
 4. Progress screen shows current file name, byte progress across the whole batch, and current speed.
 5. On the receiver, a matching incoming-transfer surface appears with the same information.
-6. On completion, the sender sees the outcome and the receiver can open the saved files from the [receipt](ux-brief.md#6-received-inbound-complete).
+6. On completion, the sender sees the outcome and the receiver can access the saved files from the [receipt](ux-brief.md#6-received-inbound-complete).
 
 **Primary — system share sheet / "Open with"**
 

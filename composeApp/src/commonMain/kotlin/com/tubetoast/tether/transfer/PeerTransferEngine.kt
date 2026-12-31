@@ -55,6 +55,8 @@ class PeerTransferEngine(
     private val uploads = InboundUploads(scope, inboundLock, ::expireInboundReconnect) { applyInbound(it) }
 
     private sealed interface InboundLifecycle {
+        data object Untracked : InboundLifecycle
+
         data object Normal : InboundLifecycle
 
         data object ReceiverCancelled : InboundLifecycle
@@ -68,7 +70,7 @@ class PeerTransferEngine(
         }
     }
 
-    private var inboundLifecycle: InboundLifecycle = InboundLifecycle.Normal
+    private var inboundLifecycle: InboundLifecycle = InboundLifecycle.Untracked
     private val receiverCancelled get() = inboundLifecycle == InboundLifecycle.ReceiverCancelled
     private val inboundReconnect get() = inboundLifecycle as? InboundLifecycle.Reconnect
 
@@ -256,6 +258,9 @@ class PeerTransferEngine(
 
     internal suspend fun handleInbound(event: ReceiveEvent) = inboundLock.withLock {
         if (expireInboundReconnect() && event !is ReceiveEvent.Started) return@withLock true
+        if (event is ReceiveEvent.Started && inboundLifecycle == InboundLifecycle.Untracked) {
+            inboundLifecycle = InboundLifecycle.Normal
+        }
         val active = _state.value.inboundSnapshot()
         val applied = if (event is ReceiveEvent.BatchCompleted &&
             !event.senderCancelled &&
@@ -271,6 +276,8 @@ class PeerTransferEngine(
         }
         if (event is ReceiveEvent.Started) applied else !receiverCancelled
     }
+
+    internal suspend fun hasTrackedInbound() = inboundLock.withLock { inboundLifecycle != InboundLifecycle.Untracked }
 
     internal suspend fun checkpoint(reconnect: Boolean = false, attemptId: Long? = null) = inboundLock
         .withLock {
