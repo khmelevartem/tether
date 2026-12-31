@@ -253,6 +253,28 @@ class PeerFileSenderTest {
     }
 
     @Test
+    fun `sender still reports cancellation when the receiver disappears from discovery`() = runTest {
+        val store = DiscoveredDevicesStore().also { it.upsert(device) }
+        val requests = mutableListOf<HttpRequestData>()
+        mockHttp { request ->
+            requests += request
+            respond("")
+        }.use { http ->
+            val sender =
+                PeerFileSender(device.toPeerIdentity(), FileClient(http, senderFingerprint = "ab".repeat(32)), store)
+            assertTrue(sender.beginTransfer(1, 4L))
+            store.clear()
+
+            sender.endTransfer(sentFiles = 0, cancelled = true)
+            val end = requests.last()
+            assertEquals("/transfer-end", end.url.encodedPath)
+            assertEquals(device.port, end.url.port)
+            assertEquals(device.fingerprint, end.headers[RECEIVER_HEADER])
+            assertEquals("true", end.url.parameters["cancelled"])
+        }
+    }
+
+    @Test
     fun `lost acknowledgement does not replay a committed file`() = runTest {
         val (outcome, requests) = interruptedTransfer(received = 2)
         assertEquals(BatchOutcome.AllSent, outcome)

@@ -12,6 +12,13 @@ internal class DesktopReceivedFiles(
     private val fileManagerName: String,
     private val launch: (LocalFile) -> Unit = { Desktop.getDesktop().open(it) },
 ) : ReceivedFiles {
+    override fun primaryTarget(target: OpenTarget): OpenTarget {
+        if (target !is OpenTarget.File) return target
+        val file = LocalFile(target.path)
+        if (file.hasViewerFormat()) return target
+        return (target.folder ?: file.parent)?.let { OpenTarget.Folder(it) } ?: OpenTarget.Details
+    }
+
     override suspend fun open(target: OpenTarget): String? = withContext(Dispatchers.IO) {
         val file = when (target) {
             is OpenTarget.File -> LocalFile(target.path)
@@ -21,19 +28,20 @@ internal class DesktopReceivedFiles(
         val folder = if (target is OpenTarget.File) file.parent else file.path
         target.tryOpen({ "$fileManagerName → $folder" }) {
             if (!file.isAbsolute || Files.isSymbolicLink(file.toPath())) return@tryOpen false
-            val extension = file.extension.lowercase()
             val supported = when (target) {
                 is OpenTarget.File -> {
                     val posix = Files.getFileAttributeView(file.toPath(), PosixFileAttributeView::class.java)
-                    file.isFile && extension in viewerFormats && (posix == null || !file.canExecute())
+                    file.isFile && file.hasViewerFormat() && (posix == null || !file.canExecute())
                 }
-                else -> file.isDirectory && extension !in setOf("app", "bundle", "workflow", "pkg")
+                else -> file.isDirectory && file.extension.lowercase() !in setOf("app", "bundle", "workflow", "pkg")
             }
             if (supported) launch(file)
             supported
         }
     }
 }
+
+private fun LocalFile.hasViewerFormat(): Boolean = extension.lowercase() in viewerFormats
 
 private val viewerFormats = setOf(
     "txt",

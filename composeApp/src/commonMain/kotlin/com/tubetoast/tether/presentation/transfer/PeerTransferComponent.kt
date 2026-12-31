@@ -79,6 +79,7 @@ class PeerTransferComponent(
             largeConfirm = largeConfirm.value,
             isOnline = peer.isOnline,
             device = peer.device,
+            actions = engine.state.value.receiptActions(peer.device.name, primaryTarget = receivedFiles::primaryTarget),
         ),
     )
     val state: Value<PeerCardState> = mutableState
@@ -93,7 +94,7 @@ class PeerTransferComponent(
             mutableState.update {
                 PeerCardState(
                     transfer = transfer,
-                    actions = transfer.receiptActions(peer.device.name, it.actions),
+                    actions = transfer.receiptActions(peer.device.name, it.actions, receivedFiles::primaryTarget),
                     expanded = exp,
                     openFailure = it.openFailure?.takeIf { failure ->
                         it.transfer === transfer || (failure.file != null && failure.file in transfer.perFileList())

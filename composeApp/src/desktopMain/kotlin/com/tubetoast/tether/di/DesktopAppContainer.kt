@@ -52,9 +52,12 @@ open class DesktopAppContainer internal constructor(
     internal override fun storageForLocation(path: String): UploadStorage {
         if (path == downloadsDir.absolutePath) return uploadStorage
         val root = path.replace(File.separatorChar, '/')
-        val backend = JvmUploadStorageBackend(root)
-        require(backend.rootRealPath == root) { "Selected save location has changed" }
-        return FileUploadStorage(root, backend)
+        val parent = File(path)
+            .toPath()
+            .parent
+            ?.toString()
+            ?.replace(File.separatorChar, '/')
+        return FileUploadStorage(root, JvmUploadStorageBackend(root), FileUploadStorage.SelectedRoot(parent))
     }
 
     override val saveLocationPicker: SaveLocationPicker by lazy { platform.saveLocationPicker(windowHolder) }

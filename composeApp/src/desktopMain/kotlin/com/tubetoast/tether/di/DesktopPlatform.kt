@@ -53,6 +53,9 @@ internal sealed interface DesktopPlatform {
 
         override fun guiFilePicker(windowHolder: WindowHolder): FilePicker = WindowsFilePicker(windowHolder)
 
+        override fun saveLocationPicker(windowHolder: WindowHolder) =
+            DesktopSaveLocationPicker { WindowsFilePicker.openDialog(windowHolder, saveFolder = true).singleOrNull() }
+
         override fun mdnsDelegate(store: DiscoveredDevicesStore, identity: DeviceIdentityStore): DeviceDiscovery =
             MdnsDiscoveryJmdns(store, Dispatchers.IO, identity)
 

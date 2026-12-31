@@ -16,7 +16,7 @@ Each Tether request in a transfer carries the sender’s `X-Tether-Fingerprint` 
 
 Begin and end have empty bodies and return `200 OK` on success. Missing or invalid control fields and malformed fingerprints return `400 Bad Request`.
 
-End is idempotent. If the sender cannot confirm it, the sender retries the identical end once before starting another transfer to that peer. Each attempt has a two-second timeout. If both attempts fail, the sender reports a connection error and keeps acknowledged files marked as delivered. A lost connection can leave the receiver without an end.
+End is idempotent. The sender retries an unconfirmed end once, using the last known address if discovery has lost the peer. The receiver checks the target in `X-Tether-Receiver` when present. Each attempt has a two-second timeout. If both attempts fail, the sender reports a connection error and keeps acknowledged files marked as delivered. A lost connection can leave the receiver without an end.
 
 ### Cancellation and reconnect
 
@@ -26,7 +26,7 @@ Cancelling at the receiver aborts the current write and keeps all committed file
 
 Each upload attempt and its status requests share a random signed 64-bit integer in `X-Tether-Upload`. A delayed reconnect request can only interrupt the matching write. Once a reconnect retires an attempt, the receiver rejects a delayed upload with that ID with `408 Request Timeout`.
 
-Each side has its own 15-second reconnect window, starting when it detects the interruption. On iOS, backgrounding the receiver starts its window for an unfinished transfer if one is not already running. Time in the background counts toward the deadline.
+Each side has its own 15-second reconnect window, starting when it detects the interruption. During a tracked upload the receiver enters reconnect after five seconds without upload progress or a status request for that attempt. On iOS, backgrounding the receiver starts its window for an unfinished transfer if one is not already running. Time in the background counts toward the deadline.
 
 The sender detects interruption when the peer disappears, the upload breaks or a status check fails while progress stalls. The sender prefers the current address from discovery. While discovery is resolving, it can probe the last address used by this batch. The reconnect request names the expected peer in `X-Tether-Receiver`. The receiver verifies that fingerprint before changing any state. The sender requires the matching `X-Tether-Fingerprint` response header and a valid commit count before restoring a missing peer.
 
@@ -91,7 +91,7 @@ A failure here surfaces as an I/O error from the storage seam, mapped to `500` b
 
 The receiver records the current save location when a known peer begins a transfer. Changing the setting affects subsequent transfers. An upload outside a tracked transfer uses the current location. Each upload keeps the same storage through commit or abort.
 
-Desktop and Apple share the file reservation and cleanup algorithm. Android uses MediaStore by default and a persisted document tree grant for a user-selected folder.
+Desktop and Apple share the file reservation and cleanup algorithm. Before reserving a file, the storage creates the default folder if missing. A deleted user-selected folder is recreated at its original path if the parent still resolves to its recorded location. Android uses MediaStore by default and a persisted document tree grant for a user-selected folder.
 
 Responsibilities owned by the seam:
 

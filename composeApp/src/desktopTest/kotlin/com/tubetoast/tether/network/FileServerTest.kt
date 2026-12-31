@@ -168,6 +168,37 @@ class FileServerTest {
     }
 
     @Test
+    fun `upload recreates a deleted save folder`() {
+        val dir = Files
+            .createTempDirectory("tether-deleted-folder")
+            .toRealPath()
+            .toFile()
+            .also(cleanupPaths::add)
+        val defaultFolder = dir.resolve("Downloads")
+        val customFolder = dir.resolve("Selected")
+        val app = DesktopAppContainer(DefaultDesktopAppConfig(port = 0, downloadsDir = defaultFolder, configDir = dir))
+        val port = app.fileServer.also { startedServer = it }.start()
+        try {
+            HttpClient(CIO).use { client ->
+                runBlocking {
+                    assertTrue(customFolder.mkdir())
+                    for (folder in listOf(defaultFolder, customFolder)) {
+                        app.fileTransferPreferences.setSaveLocation(folder.path)
+                        assertTrue(folder.delete())
+                        val response = client.post("http://localhost:$port/upload?name=album/a.txt") {
+                            setBody("received".toByteArray())
+                        }
+                        assertEquals(HttpStatusCode.OK, response.status)
+                        assertEquals("received", folder.resolve("album/a.txt").readText())
+                    }
+                }
+            }
+        } finally {
+            app.appScope.cancel()
+        }
+    }
+
+    @Test
     fun `framed uploads reach separate same-host cards before observation and retain committed paths`() {
         val scope = CoroutineScope(Dispatchers.Default)
         val registry = fakePeerTransferEngineRegistry(scope)
@@ -382,7 +413,7 @@ class FileServerTest {
     }
 
     @Test
-    fun `only a reconnect addressed to this receiver can retire its active upload`() {
+    fun `a reconnect or cancellation addressed to another receiver leaves the upload active`() {
         val scope = CoroutineScope(Dispatchers.Default)
         val registry = fakePeerTransferEngineRegistry(scope)
         val sender = "ab".repeat(32)
@@ -408,6 +439,11 @@ class FileServerTest {
                         }
                         receiver.state.first { it is PeerTransferState.ActiveInbound && it.currentFile == "second" }
                         assertEquals(HttpStatusCode.NoContent, probe("cd".repeat(32)).status)
+                        val wrongEnd = client.post("http://localhost:$port/transfer-end?sentFiles=1&cancelled=true") {
+                            header(FINGERPRINT_HEADER, sender)
+                            header(RECEIVER_HEADER, "cd".repeat(32))
+                        }
+                        assertEquals(HttpStatusCode.NotFound, wrongEnd.status)
                         assertEquals(1, receiver.checkpoint()?.received)
                         assertTrue(upload.isActive)
 
@@ -417,6 +453,16 @@ class FileServerTest {
                         assertEquals(1, response.body<Map<String, Int>>()["received"])
                         upload.join()
                         assertTrue(upload.isCancelled)
+
+                        val end = client.post("http://localhost:$port/transfer-end?sentFiles=1&cancelled=true") {
+                            header(FINGERPRINT_HEADER, sender)
+                            header(RECEIVER_HEADER, identity.fingerprint())
+                        }
+                        assertEquals(HttpStatusCode.OK, end.status)
+                        val receipt = assertIs<PeerTransferState.Received>(receiver.state.value)
+                        assertEquals(PartialOutcome.SenderCancelled, receipt.partialReason)
+                        assertEquals(1, receipt.received)
+                        assertEquals(HttpStatusCode.RequestTimeout, probe(identity.fingerprint()).status)
                     }
                 }
             }

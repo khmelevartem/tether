@@ -71,7 +71,7 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 - Per-file failure inside a batch does not abort the batch — the remaining files still go.
 - Progress is shown in bytes (current file name + total batch bytes + current speed), not in file count percentage.
 - On Android and Desktop (including macOS), users can choose a save folder in Settings. Tether uses it for subsequent transfers, including after an app restart.
-- The receiver can open every fully saved file, including those received before a cancellation. A completion notification, where permitted, offers the same action as the card. If opening fails, Tether shows where to find the files.
+- The receiver can access every fully saved file from the receipt, including files received before cancellation. A completion notification, where permitted, offers the same action as the card. If opening fails, Tether shows where to find the files.
 - Both entry points (in-app, system share sheet / "Open with") reach the same flow and the same result.
 - A user with the optional "auto-pick single online peer" toggle ON and exactly one paired peer online never sees the device-list step after Share; a banner names the chosen peer with an inline undo.
 
@@ -98,13 +98,13 @@ Sending N files is the same surface as sending one. Sending a folder is N files 
 
 - **Send UI entry points:** the system file open dialog (in-app) and the system share menu — both supported.
 - **Default save location:** `~/Downloads/Tether/`.
-- **Open received files.** Use the default viewer for a file and Finder for a folder.
+- **Open received files.** Open supported files in the default viewer. Use Finder for folders and to locate files without direct viewing.
 
 ### Desktop JVM (Windows, Linux)
 
 - **Send UI entry points:** in-app system file dialog. No OS-level "Send To" / share integration in MVP — desktop users open Tether and pick. Drag-and-drop onto the window is an equally natural entry point.
 - **Default save location:** `Downloads/Tether/` under the user's home folder.
-- **Open received files.** Use the default viewer for a file and File Explorer or the desktop file manager for a folder. Tray notifications are best-effort. The card stays available without them.
+- **Open received files.** Open supported files in the default viewer. Use File Explorer or the desktop file manager for folders and to locate files without direct viewing. Tray notifications are best-effort. The card stays available without them.
 
 ## Not in this feature
 

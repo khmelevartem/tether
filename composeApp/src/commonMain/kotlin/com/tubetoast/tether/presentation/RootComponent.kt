@@ -21,6 +21,7 @@ import com.tubetoast.tether.transfer.OpenTarget
 import com.tubetoast.tether.transfer.PendingFilesRepository
 import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.transfer.ReceiptNotifications
+import com.tubetoast.tether.transfer.ReceivedFiles
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 
@@ -34,14 +35,14 @@ data class ReceiptDialogState(
     val body: String,
     val files: List<PerFileStatus.Done>,
     val hint: String? = null,
-) {
-    val actions = files.rowActions()
-}
+    val actions: Map<PerFileStatus.Done, List<OpenAction>> = files.rowActions(),
+)
 
 class RootComponent(
     componentContext: ComponentContext,
     private val pendingFilesRepository: PendingFilesRepository,
     private val receiptNotifications: ReceiptNotifications,
+    private val receivedFiles: ReceivedFiles,
     private val peerListFactory:
         (ComponentContext, onShowDetails: (PeerIdentity) -> Unit, onOpenSettings: () -> Unit) -> PeerListComponent,
     private val settingsFactory: (ComponentContext, onBack: () -> Unit) -> SettingsComponent,
@@ -100,11 +101,13 @@ class RootComponent(
             .onEach { prompt ->
                 val dialog = prompt?.let {
                     val receipt = it.notification
+                    val files = if (receipt.target == OpenTarget.Details) receipt.files else emptyList()
                     ReceiptDialogState(
                         id = receipt.id,
                         body = receipt.body,
-                        files = if (receipt.target == OpenTarget.Details) receipt.files else emptyList(),
+                        files = files,
                         hint = it.hint,
+                        actions = files.rowActions(primaryTarget = receivedFiles::primaryTarget),
                     )
                 }
                 mutableState.update { it.copy(receipt = dialog) }

@@ -185,7 +185,7 @@ Keep the sender's name, [Dismiss ×] and the receipt visible until dismissal or 
 | Saved items | Card action | Destination |
 |---|---|---|
 | None | Show details only | Transfer outcome |
-| One file | Open file | System viewer for the saved file |
+| One file | Open file, or Open folder for formats without direct viewing in Tether | System viewer or the containing folder |
 | Several files | Open folder | Their common save folder, including nested folders |
 | Only media moved to Photos | Open Photos | Photos library |
 | Both Files and Photos | Show details only | Individual actions in the list |
@@ -479,7 +479,7 @@ Each row is a single component with a stable layout across all statuses:
 
 **Interactions.**
 
-- As soon as a file is saved, its row offers [Open file] and [Open folder] for its immediate parent. Media moved to Photos offers [Open Photos]. Keep any [open failure hint](#6-received-inbound-complete) in that row.
+- As soon as a file is saved, its row offers [Open folder] for its immediate parent and [Open file] when Tether supports opening the format. Media moved to Photos offers [Open Photos]. Keep any [open failure hint](#6-received-inbound-complete) in that row.
 - Tap a row with Failed status (sender side, peer reachable): re-initiates transfer of that single file. The row's trailing indicator transitions Failed → In progress (Retrying sub-state). On success the indicator becomes Done; on failure it returns to Failed with the new error inline.
 - Tap a row with Failed status when peer is offline: no-op. Inline helper visible: "\<peer\> is offline."
 - Tap a row with Queued or In progress status (the row body, not the trailing × button): no action — row body is not interactive in these statuses.
@@ -511,7 +511,7 @@ Each row is a single component with a stable layout across all statuses:
 - On screen entry, focus moves to the first list item (or loading indicator).
 - Back affordance semantic label: "Back to device list".
 - Keep focus on the same row when its status changes. On Desktop, Tab visits the row actions in reading order. Enter or Space activates the focused action.
-- Announce "\<filename\>, \<size\>, received", then separate buttons "Open \<filename\>" and "Open folder containing \<filename\>", or "Open Photos".
+- Announce "\<filename\>, \<size\>, received", then expose the available actions as separate buttons. Use "Open \<filename\>" for direct opening, "Open folder containing \<filename\>" for the folder action, and "Open Photos" for the Photos action.
 - File row, status In progress: expose the progress bar value or the waiting-for-confirmation label.
 - File row, status Queued: role `text`; status description "queued".
 - File row, status Failed (sender, peer reachable): role `button`; semantic label "\<filename\>, not sent. Activate to retry.".
