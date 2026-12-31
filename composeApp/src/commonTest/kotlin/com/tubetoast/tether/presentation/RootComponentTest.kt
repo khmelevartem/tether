@@ -21,6 +21,7 @@ import com.tubetoast.tether.transfer.PendingFilesSummary
 import com.tubetoast.tether.transfer.PerFileStatus
 import com.tubetoast.tether.transfer.ReceiptNotification
 import com.tubetoast.tether.transfer.ReceiptNotifications
+import com.tubetoast.tether.transfer.ReceivedFiles
 import com.tubetoast.tether.transfer.toPeerIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -440,6 +441,7 @@ class RootComponentTest {
         )
         return RootComponent(
             receiptNotifications = receiptNotifications,
+            receivedFiles = ReceivedFiles { null },
             componentContext = ctx,
             pendingFilesRepository = pendingFilesRepository,
             peerListFactory = { childCtx, onShowDetails, onOpenSettings ->

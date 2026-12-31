@@ -40,6 +40,7 @@ class RootComponentFactory(
         RootComponent(
             componentContext = componentContext,
             receiptNotifications = receiptNotifications,
+            receivedFiles = receivedFiles,
             pendingFilesRepository = pendingFilesRepository,
             peerListFactory = { ctx, onShowDetails, onOpenSettings ->
                 PeerListComponent(

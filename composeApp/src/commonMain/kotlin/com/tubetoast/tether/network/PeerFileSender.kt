@@ -55,7 +55,7 @@ class PeerFileSender(
     suspend fun endTransfer(sentFiles: Int, cancelled: Boolean) {
         repeat(2) { attempt ->
             if (attempt > 0) delay(250L)
-            val device = address.first() ?: return@repeat
+            val device = address.first() ?: lastAddress?.takeIf { it.fingerprint != null } ?: return@repeat
             if (fileClient.endTransfer(device, sentFiles, cancelled)) return
         }
         throw PeerUnreachableException()

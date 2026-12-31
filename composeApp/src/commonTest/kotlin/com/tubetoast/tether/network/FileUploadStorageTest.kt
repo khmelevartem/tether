@@ -17,7 +17,9 @@ class FileUploadStorageTest {
         val deletedDirs = mutableListOf<String>()
         private val existingPaths = mutableSetOf<String>()
 
-        override fun ensureRoot() {}
+        override fun ensureRoot() {
+            existingPaths += rootRealPath
+        }
 
         override fun pathExists(path: String): Boolean = path in existingPaths
 
@@ -46,6 +48,34 @@ class FileUploadStorageTest {
         }
 
         override fun openSink(destination: String): UploadSink = error("Unexpected open")
+    }
+
+    @Test
+    fun resolveDestination_recreates_the_root_before_reserving_a_file() {
+        val parent = "/real"
+        val root = "$parent/root"
+        val nested = "$root/album"
+        for (selection in listOf(null, FileUploadStorage.SelectedRoot(parent))) {
+            val backend = FakeBackend(root, realpathMap = mapOf(parent to parent, root to root, nested to nested))
+            val storage = FileUploadStorage(root, backend, selection)
+
+            val handle = storage.resolveDestination("album/photo.jpg")
+
+            assertTrue(backend.pathExists(root))
+            assertEquals("$nested/photo.jpg", handle.destination)
+            assertEquals(listOf(nested), handle.createdDirs)
+        }
+    }
+
+    @Test
+    fun resolveDestination_leaves_a_missing_selected_root_alone_when_its_parent_changed() {
+        val parent = "/real"
+        val root = "$parent/root"
+        val backend = FakeBackend(root, realpathMap = mapOf(parent to "/different"))
+        val storage = FileUploadStorage(root, backend, FileUploadStorage.SelectedRoot(parent))
+
+        assertFailsWith<IllegalArgumentException> { storage.resolveDestination("photo.jpg") }
+        assertTrue(backend.createdDirs.isEmpty())
     }
 
     @Test

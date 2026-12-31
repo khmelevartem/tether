@@ -108,6 +108,7 @@ open class FileClient(
 
     suspend fun endTransfer(device: Device, sentFiles: Int, cancelled: Boolean): Boolean =
         sendFrame(device, "transfer-end") {
+            device.fingerprint?.let { header(RECEIVER_HEADER, it) }
             parameter("sentFiles", sentFiles)
             parameter("cancelled", cancelled)
         }

@@ -24,6 +24,7 @@ internal class InboundUploads(
     private var fileGuard: Job? = null
 
     val currentAttemptRetired: Boolean get() = current?.id in retired
+    val hasTrackedAttempt: Boolean get() = current?.id != null && !currentAttemptRetired
 
     fun activeBytes(attemptId: Long?): Long? {
         val upload = current ?: return null

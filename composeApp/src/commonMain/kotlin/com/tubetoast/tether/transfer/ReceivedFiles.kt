@@ -50,6 +50,8 @@ sealed interface OpenTarget {
 }
 
 fun interface ReceivedFiles {
+    fun primaryTarget(target: OpenTarget): OpenTarget = target
+
     /** Returns the user-facing recovery hint when the OS cannot open the target. */
     suspend fun open(target: OpenTarget): String?
 }

@@ -25,6 +25,7 @@ Read on demand. Match what you're touching to the corresponding canon:
 
 ## Architecture invariants
 
+- **Pre-MVP compatibility.** Breaking changes between versions are allowed while Tether has one user who can update all devices together. Remove code kept solely to support earlier versions.
 - **Common-first.** Everything that can live in `commonMain` — lives there. Platform source sets (`androidMain`, `appleMain`, `jvmMain`, `desktopMain`, `iosMain`) — only for code that requires platform API. When choosing between `expect/actual` in `commonMain` and copying into `platformMain` — `expect/actual`.
 - **Source set hierarchy and Desktop UI/CLI split** — see [`modules.md`](docs/engineering/modules.md).
 

@@ -43,26 +43,36 @@ private fun OpenTarget?.action(
     OpenTarget.Details, null -> null
 }
 
-internal fun List<PerFileStatus.Done>.rowActions(previous: Map<PerFileStatus.Done, List<OpenAction>> = emptyMap()) =
-    associateWith { file ->
-        previous[file] ?: listOfNotNull(
-            OpenTarget.forFiles(listOf(file)).action(file.name),
-            OpenTarget.folderFor(file).action(file.name),
-        )
+internal fun List<PerFileStatus.Done>.rowActions(
+    previous: Map<PerFileStatus.Done, List<OpenAction>> = emptyMap(),
+    primaryTarget: (OpenTarget) -> OpenTarget = { it },
+) = associateWith { file ->
+    previous[file] ?: run {
+        val primary = OpenTarget.forFiles(listOf(file))?.let(primaryTarget)
+        val folder = if (primary is OpenTarget.Folder) null else OpenTarget.folderFor(file)
+        listOfNotNull(primary.action(file.name), folder.action(file.name))
     }
+}
 
 private val noActions = ReceiptActions()
 
-internal fun PeerTransferState.receiptActions(peerName: String, previous: ReceiptActions = noActions): ReceiptActions {
+internal fun PeerTransferState.receiptActions(
+    peerName: String,
+    previous: ReceiptActions = noActions,
+    primaryTarget: (OpenTarget) -> OpenTarget = { it },
+): ReceiptActions {
     if (!isInbound) return noActions
     val files = perFileList().filterIsInstance<PerFileStatus.Done>()
     val card = if (this is PeerTransferState.Received) {
-        OpenTarget.forFiles(files).action(files.singleOrNull()?.name.orEmpty(), "Open folder for files from $peerName")
+        OpenTarget
+            .forFiles(files)
+            ?.let(primaryTarget)
+            .action(files.singleOrNull()?.name.orEmpty(), "Open folder for files from $peerName")
     } else {
         null
     }
     if (card == previous.card && files.size == previous.rows.size && files.all { it in previous.rows }) return previous
-    return ReceiptActions(card, files.rowActions(previous.rows))
+    return ReceiptActions(card, files.rowActions(previous.rows, primaryTarget))
 }
 
 internal val PeerTransferState.Error.canRetry: Boolean

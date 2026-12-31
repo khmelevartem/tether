@@ -62,7 +62,7 @@ class ReceiptNotifications(
                     val receipt = ReceiptNotification(
                         id = Uuid.random().toString(),
                         body = body(state, nameFor(peer.id) ?: sender),
-                        target = OpenTarget.forFiles(files) ?: return@collect,
+                        target = OpenTarget.forFiles(files)?.let(receivedFiles::primaryTarget) ?: return@collect,
                         files = files,
                     )
                     if (trackPhotoMoves && receipt.target != OpenTarget.Photos) {
@@ -76,7 +76,7 @@ class ReceiptNotifications(
                     val index = recent.indexOfFirst { receipt -> receipt.files.any { it === event.file } }
                     if (index < 0) return@collect
                     val files = recent[index].files.map { if (it === event.file) it.copy(inPhotos = true) else it }
-                    val target = OpenTarget.forFiles(files) ?: return@collect
+                    val target = OpenTarget.forFiles(files)?.let(receivedFiles::primaryTarget) ?: return@collect
                     val updated = recent[index].copy(files = files, target = target, isUpdate = true)
                     if (target == OpenTarget.Photos) recent.removeAt(index) else recent[index] = updated
                     post(updated)
@@ -89,10 +89,11 @@ class ReceiptNotifications(
     fun open(notification: ReceiptNotification, target: OpenTarget = notification.target): Job {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             pending.update { null }
-            if (target == OpenTarget.Details) {
+            val destination = receivedFiles.primaryTarget(target)
+            if (destination == OpenTarget.Details) {
                 pending.update { ReceiptPrompt(notification) }
             } else {
-                val hint = receivedFiles.open(target)
+                val hint = receivedFiles.open(destination)
                 ensureActive()
                 if (hint != null) pending.update { ReceiptPrompt(notification, hint) }
             }

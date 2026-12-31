@@ -537,6 +537,29 @@ class PeerTransferEngineTest {
     }
 
     @Test
+    fun `a silent upload enters reconnect before its socket closes`() = runTest {
+        val engine = engineInActiveInbound()
+        val upload = backgroundScope.launch {
+            engine.receiveUpload(ReceiveEvent.Progress("pending", 0L, 4L), attemptId = 1L) { awaitCancellation() }
+        }
+        runCurrent()
+        repeat(3) {
+            advanceTimeBy(4_000)
+            assertEquals(0L, engine.checkpoint(attemptId = 1L)?.activeBytes)
+            assertIs<PeerTransferState.ActiveInbound>(engine.state.value)
+        }
+        advanceTimeBy(5_001)
+        val reconnecting = assertIs<PeerTransferState.Reconnecting>(engine.state.value)
+        assertEquals(Direction.Inbound, reconnecting.direction)
+        assertEquals(15, reconnecting.remainingSeconds)
+        assertTrue(upload.isActive)
+        advanceTimeBy(15_000)
+        val error = assertIs<PeerTransferState.Error>(engine.state.value)
+        assertEquals(TransferErrorReason.NetworkLost, error.reason)
+        assertTrue(upload.isCancelled)
+    }
+
+    @Test
     fun `sender cancellation during reconnect beats the timeout and preserves completed files`() = runTest {
         val engine = buildEngine(scope = backgroundScope)
         engine.handleInbound(ReceiveEvent.Started(2))

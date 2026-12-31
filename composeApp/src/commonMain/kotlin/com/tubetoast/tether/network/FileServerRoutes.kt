@@ -242,6 +242,12 @@ internal fun Application.installFileServerRoutes(
                 call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_transfer_end"))
                 return@post
             }
+            val target = call.request.headers[RECEIVER_HEADER]
+            if (target != null && target != deviceIdentityStore?.fingerprint()) {
+                log.warn { "rejected transfer-end addressed to another receiver" }
+                call.respond(HttpStatusCode.NotFound)
+                return@post
+            }
             val receiver = registry?.existingEngine(PeerIdentity(fingerprint))
             if (receiver?.handleInbound(ReceiveEvent.BatchCompleted(sent, cancelled)) == false) {
                 call.respond(HttpStatusCode.Conflict, mapOf("error" to "receiver_cancelled"))

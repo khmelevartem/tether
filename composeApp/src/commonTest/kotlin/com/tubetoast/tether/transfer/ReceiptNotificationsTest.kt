@@ -21,14 +21,23 @@ class ReceiptNotificationsTest {
     private val posted = mutableListOf<ReceiptNotification>()
     private val opened = mutableListOf<OpenTarget>()
 
-    private fun TestScope.notifications(failure: String? = null) = ReceiptNotifications(
+    private fun TestScope.notifications(
+        failure: String? = null,
+        resolve: (OpenTarget) -> OpenTarget = {
+            it
+        },
+    ) = ReceiptNotifications(
         scope = backgroundScope,
         updates = updates,
         nameFor = names::get,
         body = ::receivedCopy,
-        receivedFiles = ReceivedFiles {
-            opened.add(it)
-            failure
+        receivedFiles = object : ReceivedFiles {
+            override fun primaryTarget(target: OpenTarget) = resolve(target)
+
+            override suspend fun open(target: OpenTarget): String? {
+                opened.add(target)
+                return failure
+            }
         },
     )
 
@@ -39,6 +48,24 @@ class ReceiptNotificationsTest {
         scope = backgroundScope,
         peerPreferencesStore = FakePeerPreferencesStore(),
     )
+
+    @Test
+    fun `primary notification opens the containing folder when direct viewing is unavailable`() = runTest {
+        val folder = OpenTarget.Folder("/download")
+        val receipts = notifications { if (it is OpenTarget.File) folder else it }
+        receipts.start { posted.add(it) }
+        val sender = engine("alice")
+        sender.handleInbound(ReceiveEvent.Started(1))
+        sender.handleInbound(ReceiveEvent.FileCompleted("Setup.exe", "/download/Setup.exe", 1))
+        sender.handleInbound(ReceiveEvent.BatchCompleted(1))
+        runCurrent()
+
+        val postedReceipt = posted.single()
+        assertEquals(folder, postedReceipt.target)
+        receipts.open(postedReceipt).join()
+        assertEquals(listOf<OpenTarget>(folder), opened)
+        assertNull(receipts.prompt.value)
+    }
 
     @Test
     fun `concurrent peers retain independent receipts despite discovery loss and later transfers`() = runTest {

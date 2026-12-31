@@ -3,10 +3,28 @@ package com.tubetoast.tether.network
 internal class FileUploadStorage(
     private val root: String,
     private val backend: UploadStorageBackend,
+    private val selectedRoot: SelectedRoot? = null,
 ) : UploadStorage {
-    override fun ensureRoot() = backend.ensureRoot()
+    data class SelectedRoot(
+        val parent: String?,
+    )
+
+    override fun ensureRoot() {
+        if (selectedRoot == null) {
+            backend.ensureRoot()
+        } else {
+            if (!backend.pathExists(root)) {
+                val parent = selectedRoot.parent
+                require(parent != null && backend.realpath(parent) == parent) { "Selected save location has changed" }
+                backend.mkdirIfAbsent(root)
+            }
+            require(backend.realpath(root) == root) { "Selected save location has changed" }
+        }
+    }
 
     override fun resolveDestination(relativePath: String): UploadHandle {
+        ensureRoot()
+        val rootReal = if (selectedRoot == null) backend.rootRealPath else root
         val leafName = relativePath.substringAfterLast('/')
         val parentPath = if (relativePath.contains('/')) {
             root.directoryPrefix() + relativePath.substringBeforeLast('/')
@@ -17,7 +35,6 @@ internal class FileUploadStorage(
         try {
             val parentReal = backend.realpath(parentPath)
                 ?: throw Exception("destination escapes downloads root: realpath failed for $parentPath")
-            val rootReal = backend.rootRealPath
             if (!parentReal.directoryPrefix().startsWith(rootReal.directoryPrefix())) {
                 throw Exception("destination escapes downloads root: $parentReal")
             }

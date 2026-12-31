@@ -284,7 +284,12 @@ class PeerTransferEngine(
                 val offset = uploads.retireAttempt(attemptId, active) ?: return@withLock null
                 TransferCheckpoint(committed, offset)
             } else {
-                TransferCheckpoint(committed, activeBytes = uploads.activeBytes(attemptId))
+                val activeBytes = uploads.activeBytes(attemptId)
+                if (activeBytes != null && inboundReconnect == null) {
+                    inboundTimer?.cancel()
+                    inboundTimer = startInboundInactivityTimer(uploadSilenceTimeout)
+                }
+                TransferCheckpoint(committed, activeBytes = activeBytes)
             }
         }
 
@@ -374,22 +379,25 @@ class PeerTransferEngine(
         if (inboundTimer != currentCoroutineContext().job) inboundTimer?.cancel()
         inboundTimer = when {
             inboundReconnect?.awaitingForeground == true -> null
-            next is PeerTransferState.ActiveInbound -> scope.launch {
-                // A sender may disappear between uploads, without closing an active socket.
-                delay(60.seconds)
-                inboundLock.withLock {
-                    if (inboundTimer ==
-                        coroutineContext.job
-                    ) {
-                        applyInbound(ReceiveEvent.ConnectionLost)
-                    }
-                }
-            }
+            next is PeerTransferState.ActiveInbound -> startInboundInactivityTimer(
+                if (uploads.hasTrackedAttempt && next.perFile.lastOrNull() is PerFileStatus.InProgress) {
+                    uploadSilenceTimeout
+                } else {
+                    60.seconds
+                },
+            )
             next is PeerTransferState.Reconnecting -> startInboundCountdown(checkNotNull(reconnect))
             else -> null
         }
         if (event !is ReceiveEvent.Progress) inboundUpdates.publish(InboundUpdate(peer, event, next))
         return true
+    }
+
+    private fun startInboundInactivityTimer(timeout: Duration) = scope.launch {
+        delay(timeout)
+        inboundLock.withLock {
+            if (inboundTimer == coroutineContext.job) applyInbound(ReceiveEvent.ConnectionLost)
+        }
     }
 
     private fun startInboundCountdown(reconnect: InboundLifecycle.Reconnect) = scope.launch {
@@ -417,6 +425,8 @@ class PeerTransferEngine(
         else -> null
     }
 }
+
+private val uploadSilenceTimeout = 5.seconds
 
 internal class UploadAborted(
     val receiverCancelled: Boolean,
